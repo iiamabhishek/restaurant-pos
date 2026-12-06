@@ -28,6 +28,9 @@ export class DashboardService {
   async getSummary(branchId: string, permissions: string[] = []) {
     const { currency, timezone } = await this.restaurantFor(branchId);
     const today = localDate(new Date(), timezone);
+    // Expense.spentOn is a DATE column; the codebase compares it against
+    // midnight UTC of the calendar date (see accounting's dayStart).
+    const startOfDay = new Date(`${today}T00:00:00.000Z`);
     const range = zonedRange(today, today, timezone);
 
     const has = (p: string) => permissions.includes(p);

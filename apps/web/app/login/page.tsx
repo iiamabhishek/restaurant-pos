@@ -14,7 +14,11 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { useLogin } from "@/hooks/use-auth";
 import { useDemoInfo } from "@/hooks/use-demo";
+import { useSetupStatus } from "@/hooks/use-setup-status";
 import { ApiError, api } from "@/lib/api";
+import { formResolver } from "@/lib/form-validation";
+import { useI18n } from "@/lib/i18n/context";
+import { LOCALE_TAGS } from "@/lib/i18n/locales";
 
 // Shape of the public branding payload (Settings → General): the operator's
 // own name + logo, or nulls while the instance has neither.
