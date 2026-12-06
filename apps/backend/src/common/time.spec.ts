@@ -109,3 +109,56 @@ describe('the next occurrence of a restaurant wall time', () => {
     );
   });
 });
+
+describe('cached local-time formatters', () => {
+  const instants = Array.from(
+    { length: 500 },
+    (_, k) => new Date(1.7e12 + k * 3_600_000 * 7.3),
+  );
+  const zones = ['Asia/Kolkata', 'America/New_York', 'Pacific/Auckland', 'UTC'];
+
+  it('gives the same answer as a freshly built formatter, for every zone', () => {
+    for (const tz of zones) {
+      for (const t of instants) {
+        const fresh = new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(t);
+        expect(localDate(t, tz)).toBe(fresh);
+      }
+    }
+  });
+
+  it('keeps zones apart when calls interleave', () => {
+    const t = new Date('2026-10-04T20:00:00Z'); // 01:30 next day in Kolkata, 16:00 in New York
+    for (let i = 0; i < 3; i++) {
+      expect(localDate(t, 'Asia/Kolkata')).toBe('2026-10-05');
+      expect(localDate(t, 'America/New_York')).toBe('2026-10-04');
+      expect(localMinuteAndDay(t, 'Asia/Kolkata').minute).toBe(90);
+      expect(localMinuteAndDay(t, 'America/New_York').minute).toBe(16 * 60);
+    }
+  });
+
+  it('still rejects an invalid zone every time, and does not cache the failure', () => {
+    expect(() => localDate(new Date(), 'Not/AZone')).toThrow(RangeError);
+    expect(() => localDate(new Date(), 'Not/AZone')).toThrow(RangeError);
+    expect(() => localMinuteAndDay(new Date(), 'Not/AZone')).toThrow(
+      RangeError,
+    );
+  });
+
+  it('survives more distinct zones than the cache holds', () => {
+    const all = Intl.supportedValuesOf('timeZone').slice(0, 150);
+    for (const tz of all) {
+      const expected = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(instants[7]);
+      expect(localDate(instants[7], tz)).toBe(expected);
+    }
+  });
+});

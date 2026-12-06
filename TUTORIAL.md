@@ -30,6 +30,8 @@ Open `http://<that machine's IP>:1995` from any till or tablet on the same netwo
 
 The first time you open the app, **Sign up** creates your restaurant and the owner account. After that, **Sign in** with the same email.
 
+Review **Regional settings** during signup. A browser configured for Brazilian Portuguese can suggest Brazil and BRL. An Italian (Italy) device suggests Italy and EUR, while Italian (Switzerland) suggests Switzerland and CHF. The time zone comes separately from the device. A language without a country, such as `pt`, leaves the country open. Choose the currency yourself if several currencies circulate in that country, and confirm the first branch’s tax regime. Staff and guests can use different interface languages while viewing prices in the restaurant’s currency. [View the Italian signup screen](docs/screenshots/tutorial/signup-italian.webp).
+
 <table>
 <tr>
 <td><img src="docs/screenshots/tutorial/signup.png" alt="Create your restaurant"></td>
@@ -38,6 +40,8 @@ The first time you open the app, **Sign up** creates your restaurant and the own
 </table>
 
 You land on the **Dashboard**: today's revenue, orders, occupied tables, kitchen queue, a 14-day revenue chart and food-waste cost. Light and dark mode are both supported, and it works on a phone.
+
+On desktop, navigation starts as a compact icon rail. The icons are links: click one to go straight to that page. The menu never opens by itself. Use **Expand navigation** in the top bar to keep it open, or **Collapse navigation** to return to the compact rail. This choice is remembered in the same browser across page changes and reloads. Below the desktop breakpoint, **Open navigation** opens a temporary drawer without changing that preference.
 
 ![Dashboard](docs/screenshots/tutorial/dashboard.png)
 
@@ -50,8 +54,8 @@ You land on the **Dashboard**: today's revenue, orders, occupied tables, kitchen
 
 Then open **Settings** and do these once:
 
-1. **Restaurant**: name, currency (`INR`), timezone, logo, and your **UPI id** (see [section 5](#5-get-paid-with-upi)).
-2. **This branch**: address, phone, GSTIN, **tax regime** (India GST, US Sales Tax, EU VAT or Spain IVA) and whether menu prices include tax.
+1. **Restaurant**: edit the name, currency, time zone and logo. For INR payments, configure your **UPI id** (see [section 5](#5-get-paid-with-upi)). Changing the currency updates how amounts are presented. It does not convert prices or past sales.
+2. **This branch**: edit the country, address, phone, tax registration number and **tax regime** (India GST, US Sales Tax, EU VAT, Spain IVA or Custom), and choose whether menu prices include tax.
 3. **Staff** and **Roles**: one account per person, each with only the permissions they need.
 
 ![Settings](docs/screenshots/tutorial/settings.png)
@@ -187,6 +191,19 @@ Staff **clock in and out** from **Attendance** and can request leave. Managers s
 2. Pick the period and press **Run payroll**. The draft is calculated from **clocked hours**, less approved unpaid leave.
 3. Tips collected in the period are **split by hours worked**.
 4. Review the lines, then **finalize**. Finalized runs feed the profit & loss report.
+
+### Allergen information
+
+Open **Kitchen & menu → Allergen information**, or use the link from Menu/Inventory. An authorized manager can
+opt in per branch, define the tracked allergen list and record source declarations for ingredients, dishes and options.
+Review the nested composition, then explicitly confirm the product/source coverage. Saving a declaration and
+recording a review are separate actions. Changes to sources, composition or the tracked list require a fresh review;
+known warnings remain visible while information is incomplete.
+
+QR and kiosk customers see a restricted summary, including selected options. Mobile snapshots are clearly treated
+as potentially stale. Empty lists never mean a dish is safe, and declarations do not rule out cross-contact. This
+workflow still needs professional/local validation before operational reliance. See the [allergen guide](docs/ALLERGENS.md)
+for permissions, examples, deadlines, supplier limitations and retained history.
 
 ## 8. Inventory
 

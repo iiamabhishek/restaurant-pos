@@ -1,9 +1,11 @@
+import { AllergensService } from '../modules/allergens/allergens.service';
 import { Injectable, Logger } from '@nestjs/common';
 import {
   permissionSatisfied,
   type SessionUser,
 } from '@nodedr-restaurant/types';
 import { allowedUnits } from '../modules/inventory/units';
+import { assertSaleCurrency, SaleCurrencyMismatch } from '../common/money';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   computeOrderTotals,
@@ -63,6 +65,7 @@ export class StandaloneService {
     private readonly prisma: PrismaService,
     private readonly orders: OrdersService,
     private readonly bookings: StandaloneReservationsService,
+    private readonly allergens: AllergensService,
   ) {}
 
   menuPauses(branchId: string) {
@@ -160,6 +163,7 @@ export class StandaloneService {
         },
       }),
     ]);
+    const allergenSummaries = await this.allergens.publicSummaries(branchId);
     const r = branch.restaurant;
     // Bookings only for staff who may manage them; everyone else gets none.
     const reservations = user.permissions.includes('reservations.manage')
@@ -261,6 +265,7 @@ export class StandaloneService {
         };
       }),
       items: items.map((i) => ({
+        allergenInformation: allergenSummaries[`menu:${i.id}`],
         id: i.id,
         categoryId: i.categoryId,
         name: i.name,
@@ -280,6 +285,7 @@ export class StandaloneService {
             min: g.isRequired ? Math.max(1, g.minSelect) : g.minSelect,
             max: Math.max(g.maxSelect, 1),
             choices: g.modifiers.map((m) => ({
+              allergenInformation: allergenSummaries[`modifier:${m.id}`],
               id: m.id,
               name: m.name,
               price: Number(m.priceAdjustment),
@@ -318,7 +324,9 @@ export class StandaloneService {
         const reason =
           err instanceof Error ? err.message : 'Could not record this sale';
         const code: RefusalCode =
-          err instanceof SaleRefused ? err.code : 'OTHER';
+          err instanceof SaleRefused || err instanceof SaleCurrencyMismatch
+            ? err.code
+            : 'OTHER';
         this.logger.warn(
           `Offline sale ${sale.id} refused (${code}): ${reason}`,
         );
@@ -364,6 +372,15 @@ export class StandaloneService {
         'ALREADY_STARTED',
         'An earlier attempt of this sale did not finish; it needs a look in Orders.',
       );
+    }
+
+    if (sale.currency) {
+      const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
+        where: { id: user.restaurantId },
+        select: { currency: true },
+      });
+      // Refuse stale receipts before changing customer records or processing the menu.
+      assertSaleCurrency(sale.currency, restaurant.currency);
     }
 
     // The phone's clock is not trusted: see sold-at.ts.
@@ -607,7 +624,7 @@ export class StandaloneService {
       },
       {
         clientRequestId: sale.id,
-        historical: { createdAt: when.at },
+        historical: { createdAt: when.at, currency: sale.currency },
       },
     );
 

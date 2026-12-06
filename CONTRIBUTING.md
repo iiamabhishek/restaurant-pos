@@ -193,41 +193,149 @@ on POS/KDS screens used under time pressure.
 
 The language picker applies to dashboard pages and dialogs. Use `useI18n().t` for
 staff-facing labels. New staff messages use their English copy as the key, with matching
-entries in `apps/web/lib/i18n/staff/{es,fr,pt}.json`. Translate a whole message with named
+entries in `apps/web/lib/i18n/staff/{es,fr,it,pt}.json`. Translate a whole message with named
 placeholders so each language can place the values naturally. For example,
 `t("Table {number}", { number: table.number })` displays the table number in each language.
 Use `useStaffFormat()` for displayed dates, amounts and predefined status or role labels.
 Keep customer-entered text, stored identifiers and form values in their original form.
 
+**Localization is a merge requirement.** New or changed user-facing copy must be
+covered in every supported language: English, Spanish, French, Italian and Brazilian
+Portuguese. A feature is not ready to merge if its labels, validation errors or recovery
+instructions restore a partially translated interface. An English sentence passed to
+`t(...)` is a valid source key only when its translations are present; passing an
+arbitrary server or library error to `t(...)` does not make that error translatable.
+
+- Public setup messages belong in `apps/web/lib/i18n/dictionaries/{en,es,fr,it,pt}.json`.
+  Map stable API error codes to keys, support older server responses where needed, and
+  use a translated fallback for unknown errors.
+- Map structured validation issues to reviewed messages. Do not display raw Zod prose
+  or regular expressions. Store the message key in state so an already visible error
+  follows a language change.
+- The standalone POS has no React translation provider. Its menu-reconciliation
+  catalog is `mobile/www/pos/lib/menu-match-i18n.js`; add all five translations there.
+  Resolve messages at display time from structured errors or saved refusal data.
+  Preserve dish names and escape interpolated values at the HTML boundary.
+- Check error, empty and retry states as well as the successful path. Include focused
+  regression tests and before/after screenshots for the affected languages. Catalog
+  parity checks alone cannot detect a new message that bypasses translation entirely.
+
+Focused regression commands for signup errors, allergen settings and offline menu matching:
+
+```bash
+node --test --no-warnings apps/web/lib/localized-errors.test.ts apps/web/lib/staff-i18n.test.ts
+pnpm --filter backend exec jest --runInBand signup-errors.spec.ts
+node --test mobile/www/pos/lib/local.test.mjs mobile/www/pos/lib/menu-match-i18n.test.mjs
+```
+
+With a running web build, `apps/web/e2e/i18n-regressions.mjs` exercises all three flows
+in all five languages using synthetic API and IndexedDB fixtures. Set `STAFF_URL` to
+the local web URL, `CHROME` to Chrome's executable and make `playwright-core` available
+on `NODE_PATH`. Optional `SHOTS` writes screenshots outside the repository. For
+baseline evidence only, `MOBILE_ROOT` can select an older mobile copy and
+`BASELINE_CAPTURE=1` submits the allergen form directly: the old save button did not
+submit it. The normal test uses the actual save button and must pass every assertion.
+
 ## Commit messages
 
-Write for the *why*, not the *what* — the diff already shows what changed.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+The subject line says *what kind of change* and *what it does*; the body
+says *why* — the diff already shows the how.
 
 ```
-Fix loyalty point drift on repeated redemptions
+<type>(<optional scope>): <imperative summary, lower case, no full stop>
+
+<body: why this change, what you considered, what it does not cover>
+
+Closes #123
+```
+
+**Types:** `feat` (new behaviour), `fix` (bug fix), `perf`, `refactor`,
+`docs`, `test`, `build`, `ci`, `chore`, `revert`. Add `!` before the colon for
+a breaking change (`feat(api)!: ...`). Scopes are optional and free-form
+(`web`, `backend`, `mobile`, `reports`, `sync`, `i18n`, ...).
+
+Good:
+
+```
+fix(orders): round loyalty balance with a read-modify-write set
 
 Running balance was updated with a DB-side increment on a Float column,
 which compounds rounding error over many transactions. Switched to a
-rounded read-modify-write set, matching the rule this project inherited
-from nodedr-pos's original bug.
+rounded set, matching the rule inherited from nodedr-pos.
+
+Closes #88
 ```
 
-No fixed prefix convention (`feat:`/`fix:`) is enforced yet — clear prose
-is more important than format. Keep the subject line under ~70 characters.
+```
+feat(i18n): add Italian across staff, guest ordering and setup
+perf(reports): group sales-daily in SQL instead of in memory
+```
+
+Not accepted:
+
+```
+update                         # no type, says nothing
+fix stuff                      # no type separator, no detail
+feat: Added new things.        # vague, past tense, full stop
+WIP / wip / fixup! / squash!   # tidy these away before review
+```
+
+Rules, checked automatically on every pull request (`commit-check` workflow):
+
+- Every commit subject and the PR title match `type(scope): summary`.
+- Subject is 100 characters at most; aim for 72 or fewer.
+- No `WIP`, `fixup!` or `squash!` commits. Rebase them away.
+- One logical change per commit. A fix and an unrelated reformat are two commits.
+
+Optional: `git config commit.template .gitmessage` pre-fills this format.
 
 ## Opening a pull request
 
-- Target the `master` branch.
-- Fill in the PR template (what changed, why, how you tested it).
-- Make sure `pnpm lint && pnpm typecheck && pnpm build` pass locally —
-  see [Development setup](#development-setup).
-- Screenshots or a short clip for anything touching `apps/web` UI —
-  this project is held to a real visual bar, and "trust me, it looks
-  fine" isn't reviewable.
-- Link the issue it closes, if any (`Closes #123`).
-- Expect review comments referencing the conventions above by name —
-  that's not personal, it's the same bar every change (including the
-  maintainer's own) gets held to.
+**Which pull requests we want**
+
+- Bug fixes with a way to reproduce them, and a test that fails without the fix.
+- Features that are on [`ROADMAP.md`](./ROADMAP.md) or already agreed in an
+  issue. For anything bigger than a few files, open an issue first and wait
+  for a yes, so you do not build something we will not merge.
+- Translations, accessibility fixes, performance fixes with numbers, docs.
+- Small and focused: one concern per PR. A PR that mixes a feature, a
+  refactor and a restyle will be asked to split.
+
+**Which we will close or send back**
+
+- No description, or the template left empty.
+- Unrelated changes bundled in (formatting sweeps, lockfile churn, drive-by renames).
+- Breaks a rule in [Conventions that are not optional](#conventions-that-are-not-optional)
+  (client-trusted money, hardcoded role checks, polling instead of realtime).
+- Adds a dependency, a migration, or a new network call without saying why.
+- Failing CI, or commits that do not follow [Commit messages](#commit-messages).
+
+**What you do**
+
+- Target the `master` branch, from a branch named `feat/`, `fix/`, `docs/` or `chore/...`.
+- Fill in the PR template: what changed, why, how you tested it.
+- Run `pnpm lint && pnpm typecheck && pnpm build` and the tests for what you touched.
+- Screenshots or a short clip for anything touching `apps/web` or `mobile`.
+- Link the issue it closes (`Closes #123`).
+- Keep the branch up to date with `master` by rebasing, not merge commits.
+
+**When we merge**
+
+A PR is merged only when all of these are true:
+
+1. CI is green (`CI` and `commit-check`).
+2. Every commit follows the commit format. We merge your commits as written,
+   so a bad commit is fixed by you (`git rebase -i`, then force-push), not
+   rewritten by us.
+3. The change is scoped, tested, and the checklist in the template is honest.
+4. A maintainer has reviewed it and every review comment is resolved.
+5. Docs are updated in the same PR (`ROADMAP.md` checkbox, feature docs).
+
+If a PR has some good commits and some bad ones, we ask for a rebase rather
+than merging the bad ones. Expect review comments that cite the conventions
+above by name. That is not personal; it is the bar every change, including
+the maintainer's own, meets.
 
 ### How your pull request is handled
 

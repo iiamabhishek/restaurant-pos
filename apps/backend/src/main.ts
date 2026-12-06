@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AppModule } from './app.module';
 import { configureJsonBodyParsers } from './common/json-body-parsers';
+import { noindexMiddleware } from './common/noindex.middleware';
 import { uploadsDir } from './common/upload/image-upload.config';
 
 // Known example/placeholder secrets that appear verbatim in this repo's own
@@ -108,6 +109,7 @@ async function bootstrap() {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
+  app.use(noindexMiddleware);
   // Forwarded headers (X-Forwarded-For/-Proto) are ignored unless the operator
   // says how many proxy hops sit in front of this process. A number only —
   // never `true`, which would let any client spoof its address.

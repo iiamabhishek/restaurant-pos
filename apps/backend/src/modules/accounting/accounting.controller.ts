@@ -26,7 +26,8 @@ import { AuditAction } from '../../audit/audit-action';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { BranchAccessService } from '../../common/services/branch-access.service';
-import { EXPORT_TYPES, renderReport } from '../reports/export';
+import { EXPORT_TYPES } from '../reports/export';
+import { renderReportOffloaded as renderReport } from '../reports/export-offload';
 import { AccountingService } from './accounting.service';
 
 @ApiTags('accounting')

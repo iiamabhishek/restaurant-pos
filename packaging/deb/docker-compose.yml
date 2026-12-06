@@ -26,6 +26,7 @@ services:
       PORT: "4000"
       CORS_ORIGIN: "${FRONTEND_ORIGIN:-http://localhost:1995}"
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      SETUP_TOKEN: "${SETUP_TOKEN:-}"
       UPLOADS_DIR: "/data/uploads"
       VERIFACTU_PRODUCER_ID: "${VERIFACTU_PRODUCER_ID:-}"
       VERIFACTU_PRODUCER_NAME: "${VERIFACTU_PRODUCER_NAME:-}"

@@ -60,3 +60,12 @@ test("money input parsing", () => {
   assert.equal(parseMoney("12.345"), 12.35);
   assert.ok(Number.isNaN(parseMoney("abc")));
 });
+
+test("cash above the bill is change to return: $20 on a $12 bill, 500 on a 300 bill", () => {
+  const usd = planPayment({ remaining: 12, entered: 20, method: "CASH" });
+  assert.equal(usd.change, 8);
+  assert.equal(usd.balanceAfter, 0);
+  const inr = planPayment({ remaining: 300, entered: 500, method: "CASH" });
+  assert.equal(inr.change, 200);
+  assert.equal(inr.tendered, 500);
+});

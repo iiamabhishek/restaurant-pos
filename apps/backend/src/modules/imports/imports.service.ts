@@ -394,15 +394,26 @@ export class ImportsService {
             _max: { sortOrder: true },
           })
         )._max.sortOrder ?? 0;
-      for (const [i, name] of newCategories.entries()) {
-        const c = await db.menuCategory.create({
-          data: { branchId, name, sortOrder: base + i + 1 },
+      // Batch new categories/stations in two statements instead of one awaited
+      // INSERT per row (the old N+1). createManyAndReturn keeps cuid() ids and
+      // row order, so the lookups below behave exactly as before.
+      if (newCategories.length) {
+        const created = await db.menuCategory.createManyAndReturn({
+          data: newCategories.map((name, i) => ({
+            branchId,
+            name,
+            sortOrder: base + i + 1,
+          })),
+          select: { id: true, name: true },
         });
-        catId.set(lower(name), c.id);
+        for (const c of created) catId.set(lower(c.name), c.id);
       }
-      for (const name of newStations) {
-        const s = await db.kitchenStation.create({ data: { branchId, name } });
-        stationId.set(lower(name), s.id);
+      if (newStations.length) {
+        const created = await db.kitchenStation.createManyAndReturn({
+          data: newStations.map((name) => ({ branchId, name })),
+          select: { id: true, name: true },
+        });
+        for (const s of created) stationId.set(lower(s.name), s.id);
       }
       const itemBase =
         (
@@ -436,6 +447,8 @@ export class ImportsService {
           })),
         });
       }
+      // Each row carries its own values (name, price, ...), so these stay
+      // per-row updates: an updateMany would apply one row's values to all.
       for (const u of updates) {
         if (u.stationName)
           u.data.stationId = stationId.get(lower(u.stationName));
@@ -603,6 +616,17 @@ export class ImportsService {
           }));
         if (moves.length) await db.stockMovement.createMany({ data: moves });
       }
+      // Per-row updates (each row has its own values); only the opening-stock
+      // ledger rows are batched into a single createMany. The currentStock
+      // write stays in this same transaction, so cache and ledger cannot diverge.
+      const moves: {
+        branchId: string;
+        ingredientId: string;
+        type: 'ADJUSTMENT';
+        quantity: number;
+        note: string;
+        createdById: string;
+      }[] = [];
       for (const u of updates) {
         await db.ingredient.update({
           where: { id: u.id },
@@ -612,18 +636,17 @@ export class ImportsService {
           },
         });
         if (u.opening) {
-          await db.stockMovement.create({
-            data: {
-              branchId,
-              ingredientId: u.id,
-              type: 'ADJUSTMENT',
-              quantity: u.opening,
-              note,
-              createdById: userId,
-            },
+          moves.push({
+            branchId,
+            ingredientId: u.id,
+            type: 'ADJUSTMENT',
+            quantity: u.opening,
+            note,
+            createdById: userId,
           });
         }
       }
+      if (moves.length) await db.stockMovement.createMany({ data: moves });
     }
     return {
       rows: planned,

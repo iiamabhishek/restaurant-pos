@@ -36,3 +36,7 @@ A blank window                 1. Update to the newest OrderRestro.msix (run Ins
                                files; your database, restaurant records and uploaded files are not touched.
                                3. Still blank: install the Microsoft Edge WebView2 Runtime: https://go.microsoft.com/fwlink/p/?LinkId=2124703
 Anything else                  Send the red error text and the "Error code" line shown in the installer window to support.
+
+FIRST-TIME SETUP: when you create the owner account, OrderRestro asks for a setup token. Open the file
+  setup-token.txt
+in the OrderRestro data folder (next to backend.env) and paste its contents. The file is deleted once the owner exists.

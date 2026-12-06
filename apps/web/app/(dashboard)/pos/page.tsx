@@ -55,6 +55,7 @@ function PosPageInner() {
   const { data: settings } = useDisplaySettings(branchId);
   const pauseLabels = useMenuPauseLabels(allItems, settings?.restaurant.timezone);
   const taxMode = settings?.branch.taxMode ?? "INCLUSIVE";
+  const ticketMode = settings?.branch.ticketMode ?? "KDS";
   const { note, clear: clearNote, toast } = useNoteToast();
   const floorsQuery = useFloors(branchId);
   const floors = floorsQuery.data;
@@ -62,6 +63,9 @@ function PosPageInner() {
   const preselectedTableId = useSearchParams().get("tableId") ?? "";
 
   const [lines, setLines] = useState<CartLine[]>([]);
+  // One persistent polite live region so desktop cashiers hear cart changes
+  // (the mobile-only total previously was the only aria-live on this page).
+  const [cartAnnouncement, setCartAnnouncement] = useState("");
   const [orderType, setOrderType] = useState<PosOrderType>(preselectedTableId ? "DINE_IN" : "TAKEAWAY");
   const [delivery, setDelivery] = useState<DeliveryDetails>({ address: "", pincode: "", phone: "" });
   const [scheduledFor, setScheduledFor] = useState("");
@@ -128,6 +132,14 @@ function PosPageInner() {
   const existingOrder =
     existingOrders?.find((o) => o.id === selectedBillId) ?? existingOrders?.[0];
 
+  // If the selected bill no longer exists (e.g. closed by another terminal),
+  // clear the selection so we don't silently bill the wrong order.
+  useEffect(() => {
+    if (selectedBillId && existingOrders && !existingOrders.some((o) => o.id === selectedBillId)) {
+      setSelectedBillId(null);
+    }
+  }, [selectedBillId, existingOrders]);
+
   const addLine = (
     menuItemId: string,
     name: string,
@@ -144,6 +156,7 @@ function PosPageInner() {
       }
       return [...prev, { key, menuItemId, name, unitPrice, quantity: 1, modifierIds, modifierLabel, portion }];
     });
+    setCartAnnouncement(translate("{name} added to cart", { name }));
   };
 
   const handleSelect = (item: MenuItem) => {
@@ -178,6 +191,10 @@ function PosPageInner() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      // A dialog (modifier picker, guest ordering sheet) uses plain letters
+      // for screen-reader navigation and Enter to activate options. A global
+      // scanner must not swallow those keys while one is open.
+      if (pickerItem || document.querySelector('[role="dialog"]')) return;
       const r = scanRef.current;
       // While a scanner burst is in progress, swallow printable keys (including
       // space). Otherwise each space in a code like "COLA 500" activates the
@@ -197,7 +214,7 @@ function PosPageInner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [translate]);
+  }, [translate, pickerItem]);
 
   const handleModifierConfirm = (modifierIds: string[], modifierLabel: string, portion?: Portion) => {
     if (!pickerItem || pauseLabels.has(pickerItem.id)) return;
@@ -225,14 +242,27 @@ function PosPageInner() {
   };
 
   const updateQuantity = (key: string, delta: number) => {
+    const line = lines.find((l) => l.key === key);
     setLines((prev) =>
       prev
         .map((l) => (l.key === key ? { ...l, quantity: l.quantity + delta } : l))
         .filter((l) => l.quantity > 0),
     );
+    if (line) {
+      const next = line.quantity + delta;
+      setCartAnnouncement(
+        next <= 0
+          ? translate("{name} removed from cart", { name: line.name })
+          : translate("{name} quantity {count}", { name: line.name, count: next }),
+      );
+    }
   };
 
-  const removeLine = (key: string) => setLines((prev) => prev.filter((l) => l.key !== key));
+  const removeLine = (key: string) => {
+    const line = lines.find((l) => l.key === key);
+    setLines((prev) => prev.filter((l) => l.key !== key));
+    if (line) setCartAnnouncement(translate("{name} removed from cart", { name: line.name }));
+  };
 
   const handleOrderError = (err: unknown, fallback: string) => {
     if (err instanceof ApiError && err.code === "ITEM_UNAVAILABLE") {
@@ -249,6 +279,7 @@ function PosPageInner() {
   };
 
   const handleSubmit = () => {
+    if (createOrder.isPending || addOrderItems.isPending) return;
     if (checkingTable || lines.some((line) => pauseLabels.has(line.menuItemId))) return;
     const sentTableId = tableId;
     const items = lines.map((l) => ({
@@ -270,7 +301,7 @@ function PosPageInner() {
         {
           onSuccess: (order) => {
             setDrafts((d) => clearDraft(d, sentTableId));
-            setActiveCustomer(existingOrder.customer);
+            setActiveCustomer(existingOrder.customer ?? null);
             setActiveOrder(order);
             setJustSent(true);
             setCartOpen(true);
@@ -308,7 +339,7 @@ function PosPageInner() {
 
   const viewExistingOrder = () => {
     if (existingOrder) {
-      setActiveCustomer(existingOrder.customer);
+      setActiveCustomer(existingOrder.customer ?? null);
       setActiveOrder(existingOrder);
       setJustSent(false);
       setCartOpen(true);
@@ -361,6 +392,9 @@ function PosPageInner() {
 
   return (
     <div className="flex h-[calc(100dvh-10rem)] flex-col gap-4 lg:h-[calc(100dvh-8rem)]">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {cartAnnouncement}
+      </div>
       <StatusNote note={note} onClear={clearNote} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -481,6 +515,7 @@ function PosPageInner() {
                 onScheduledForChange={setScheduledFor}
                 branchId={branchId}
                 taxMode={taxMode}
+                ticketMode={ticketMode}
               />
             )}
           </Card>
@@ -499,11 +534,11 @@ function PosPageInner() {
             {activeOrder
               ? translate("Order #{orderNumber} — pay", { orderNumber: activeOrder.orderNumber })
               : lines.length > 0
-                ? translate("View cart · {reduce} items", { reduce: lines.reduce((n, l) => n + l.quantity, 0) })
+                ? translate(lines.reduce((n, l) => n + l.quantity, 0) === 1 ? "View cart · 1 item" : "View cart · {reduce} items", { reduce: lines.reduce((n, l) => n + l.quantity, 0) })
                 : translate("Open bill #{orderNumber} — view", { orderNumber: (existingOrder?.orderNumber) ?? "" })}
           </span>
           {!activeOrder && lines.length > 0 && (
-            <span className="text-sm font-semibold tabular-nums">
+            <span className="text-sm font-semibold tabular-nums" aria-live="polite">
               {fmt.currency(lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0))}
             </span>
           )}

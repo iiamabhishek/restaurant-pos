@@ -3,6 +3,12 @@
 // 05:30 local, which would split an evening's sales across two report days.
 
 import { BadRequestException } from '@nestjs/common';
+import { timezoneSchema } from '@nodedr-restaurant/types';
+
+/** Time zone used for reading older restaurants that could store free-text settings. */
+export function storedTimeZone(value: string): string {
+  return timezoneSchema.safeParse(value).data ?? 'UTC';
+}
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -81,26 +87,62 @@ export function zonedRange(from: string, to: string, tz: string) {
   };
 }
 
+// Constructing an Intl.DateTimeFormat costs ~60 us (ICU lookup + pattern compile) - far more than formatting with
+// one. Reports call these per order over ranges of up to five years, so a fresh formatter per row blocked the event
+// loop for seconds. Formatters are immutable, so one per zone is shared. Bounded so a stream of odd zones cannot
+// grow the cache without limit (zones are validated upstream, so in practice it holds a handful of entries).
+const FORMATTER_CACHE_MAX = 64;
+
+function cached(
+  cache: Map<string, Intl.DateTimeFormat>,
+  tz: string,
+  make: () => Intl.DateTimeFormat,
+): Intl.DateTimeFormat {
+  let f = cache.get(tz);
+  if (!f) {
+    f = make(); // throws RangeError for an invalid zone, exactly as before - nothing is cached then
+    if (cache.size >= FORMATTER_CACHE_MAX) cache.clear();
+    cache.set(tz, f);
+  }
+  return f;
+}
+
+const dayFormatters = new Map<string, Intl.DateTimeFormat>();
+const clockFormatters = new Map<string, Intl.DateTimeFormat>();
+
 /** The local calendar date (YYYY-MM-DD) of an instant in `tz`. */
+export function localDateFormatter(tz: string) {
+  return cached(
+    dayFormatters,
+    tz,
+    () =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }),
+  );
+}
+
 export function localDate(instant: Date, tz: string): string {
-  const p = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(instant);
-  return p; // en-CA formats as YYYY-MM-DD
+  return localDateFormatter(tz).format(instant);
 }
 
 /** Minutes since local midnight and ISO weekday-agnostic day index (0=Sun). */
 export function localMinuteAndDay(instant: Date, tz: string) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    hourCycle: 'h23',
-    weekday: 'short',
-    hour: 'numeric',
-    minute: 'numeric',
-  }).formatToParts(instant);
+  const parts = cached(
+    clockFormatters,
+    tz,
+    () =>
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hourCycle: 'h23',
+        weekday: 'short',
+        hour: 'numeric',
+        minute: 'numeric',
+      }),
+  ).formatToParts(instant);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   return {

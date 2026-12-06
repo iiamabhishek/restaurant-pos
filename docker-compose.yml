@@ -46,6 +46,10 @@ services:
       # Integration API (website) limits per API key, per minute.
       INTEGRATION_WRITE_LIMIT_PER_MIN: "${INTEGRATION_WRITE_LIMIT_PER_MIN:-30}"
       INTEGRATION_READ_LIMIT_PER_MIN: "${INTEGRATION_READ_LIMIT_PER_MIN:-300}"
+      # Optional: pick your own first-run setup token (16+ chars). Unset = a random one is generated and printed in
+      # the backend log / /data/state/setup-token. Sign-up stays closed after the first owner; ALLOW_PUBLIC_SIGNUP
+      # is deliberately NOT passed through here (see docs/FIRST-RUN-SETUP.md for multi-tenant hosting).
+      SETUP_TOKEN: "${SETUP_TOKEN:-}"
       UPLOADS_DIR: "/data/uploads"
       # Online payment gateways (Settings > Payments). Provider API keys are stored encrypted in the
       # database; this key is what decrypts them, so it must NOT live in the database or the image.

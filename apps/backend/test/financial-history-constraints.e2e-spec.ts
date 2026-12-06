@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
+import { foreignKeyViolation } from '../src/common/foreign-key-error';
+
+// PostgreSQL 16 reports a blocked delete as P2003; 18 reports RESTRICT as an unmapped 23001.
+async function expectBlocked(attempt: Promise<unknown>, constraint: string) {
+  const error = await attempt.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(error).not.toBeNull();
+  expect(foreignKeyViolation(error)?.constraint).toBe(constraint);
+}
 
 const run = process.env.FINANCIAL_HISTORY_E2E ? describe : describe.skip;
 
@@ -20,7 +31,7 @@ run('Financial history foreign keys (PostgreSQL)', () => {
   it.each(['payment', 'refund'] as const)(
     'rejects a direct order deletion with a recorded %s',
     async (kind) => {
-      await expect(
+      await expectBlocked(
         prisma.$transaction(async (tx) => {
           const order = await tx.order.create({
             data: { branchId, createdById: ownerId, orderNumber: randomUUID() },
@@ -35,15 +46,13 @@ run('Financial history foreign keys (PostgreSQL)', () => {
             await tx.refund.create({ data: { ...data, createdById: ownerId } });
           return tx.order.delete({ where: { id: order.id } });
         }),
-      ).rejects.toMatchObject({
-        code: 'P2003',
-        meta: { constraint: `${kind}s_orderId_fkey` },
-      });
+        `${kind}s_orderId_fkey`,
+      );
     },
   );
 
   it('rejects a direct supplier invoice deletion after a partial payment', async () => {
-    await expect(
+    await expectBlocked(
       prisma.$transaction(async (tx) => {
         const supplier = await tx.supplier.create({
           data: { branchId, name: 'Financial history test' },
@@ -71,9 +80,7 @@ run('Financial history foreign keys (PostgreSQL)', () => {
         });
         return tx.supplierInvoice.delete({ where: { id: invoice.id } });
       }),
-    ).rejects.toMatchObject({
-      code: 'P2003',
-      meta: { constraint: 'supplier_payments_supplierInvoiceId_fkey' },
-    });
+      'supplier_payments_supplierInvoiceId_fkey',
+    );
   });
 });

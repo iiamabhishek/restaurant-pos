@@ -12,6 +12,7 @@ import {
   type TaxRegime,
 } from "@nodedr-restaurant/types";
 import { KioskCard } from "@/components/settings/kiosk-card";
+import { KitchenTicketsCard } from "@/components/settings/kitchen-tickets-card";
 import { MobileAppCard } from "@/components/settings/mobile-app-card";
 import { PrinterDiagnosticsCard } from "@/components/settings/printer-diagnostics-card";
 import { BluetoothPrinterCard } from "@/components/settings/bluetooth-printer-card";
@@ -74,6 +75,7 @@ export default function SettingsPage() {
       )}
 
       {data && <OnlineOrdersCard key={data.branch.id} branchId={branchId} branch={data.branch} />}
+
 
       {data && <KioskCard key={`kiosk-${data.branch.id}`} branchId={branchId} branch={data.branch} />}
 
@@ -217,7 +219,7 @@ function GeneralSettingsForm({
 
   const preset = TAX_REGIME_PRESETS[taxRegime];
 
-  const updateRestaurant = useUpdateRestaurantSettings(branchId);
+  const updateRestaurant = useUpdateRestaurantSettings();
   const { note: saveNote, clear: clearSaveNote, toast: saveToast } = useNoteToast();
   const updateBranch = useUpdateBranchSettings(branchId);
 
@@ -275,11 +277,8 @@ function GeneralSettingsForm({
   const onRegimeChange = (value: TaxRegime | null) => {
     if (!value) return;
     setTaxRegime(value);
-    // Switching regimes resets to that regime's own mode/country by
-    // default — a picker that silently kept the old mode would quietly
-    // mis-price every item on this branch (see settings.service.ts).
+    // Apply the pricing mode for this preset. The branch's location is independent.
     setTaxMode(TAX_REGIME_PRESETS[value].defaultMode);
-    setCountry(TAX_REGIME_PRESETS[value].defaultCountry);
   };
 
   return (

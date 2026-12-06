@@ -14,7 +14,8 @@ import { Auth } from '../../common/decorators/auth.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BranchAccessService } from '../../common/services/branch-access.service';
 import { toCsv } from './csv';
-import { EXPORT_TYPES, isExportFormat, renderReport } from './export';
+import { EXPORT_TYPES, isExportFormat } from './export';
+import { renderReportOffloaded as renderReport } from './export-offload';
 import { assertCanViewReport, ReportsService } from './reports.service';
 
 @ApiTags('reports')

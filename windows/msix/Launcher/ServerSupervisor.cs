@@ -771,6 +771,8 @@ internal sealed class ServerSupervisor : IDisposable
             $"COOKIE_SECURE=false",
             $"UPLOADS_DIR={ServerPaths.UploadsDir}",
             $"NODE_ENV=production",
+            // First-run setup token: the backend writes it here (and to its log) while no owner exists.
+            $"SETUP_TOKEN_FILE={Path.Combine(ServerPaths.DataDir, "setup-token.txt")}",
         };
         File.WriteAllLines(ServerPaths.BackendEnvPath, lines, Encoding.UTF8);
     }

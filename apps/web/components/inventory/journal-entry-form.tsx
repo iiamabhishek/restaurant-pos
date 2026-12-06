@@ -1,5 +1,6 @@
 "use client";
 
+import { uuid } from "@/lib/uuid";
 import { useStaffFormat, type StaffFormat } from "@/hooks/use-staff-format";
 import { useI18n } from "@/lib/i18n/context";
 import type { IngredientUnit, StockJournalType, WasteReason } from "@nodedr-restaurant/types";
@@ -100,7 +101,7 @@ export function JournalEntryForm({
   const [errors, setErrors] = useState<FieldErrors>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const key = useRef(`web-sj-${crypto.randomUUID()}`); // one key per form: a double click or retry saves once
+  const key = useRef(`web-sj-${uuid()}`); // one key per form: a double click or retry saves once
 
   const byId = useMemo(() => new Map((items ?? []).map((i) => [i.id, i])), [items]);
   const activePlaces = (places ?? []).filter((p) => p.isActive);

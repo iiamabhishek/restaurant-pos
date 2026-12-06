@@ -9,7 +9,8 @@ import type { ReportFrequency, ReportSchedule } from '@prisma/client';
 import { BranchTimeService } from '../../common/services/branch-time.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
-import { EXPORT_TYPES, isExportFormat, renderReport } from './export';
+import { EXPORT_TYPES, isExportFormat } from './export';
+import { renderReportOffloaded as renderReport } from './export-offload';
 import { REPORT_CATALOG, ReportsService } from './reports.service';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

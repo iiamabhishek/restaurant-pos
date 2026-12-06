@@ -54,6 +54,7 @@ const DEVICE_ID = /^[A-Za-z0-9_-]{8,100}$/;
  * Insert-only rows with unique ids (a new order, a new payment) never collide, so they never appear there.
  */
 export const WATCHED_TABLES = new Set([
+  'allergen_configs',
   'orders',
   'order_items',
   'order_item_modifiers',
@@ -565,8 +566,8 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
       >(
         `SELECT o.id AS "orderId", COALESCE(r.s, 0)::text AS refunded, COALESCE(p.s, 0)::text AS paid
            FROM orders o
-           LEFT JOIN (SELECT "orderId", sum(amount) s FROM refunds GROUP BY 1) r ON r."orderId" = o.id
-           LEFT JOIN (SELECT "orderId", sum(amount) s FROM payments GROUP BY 1) p ON p."orderId" = o.id
+           LEFT JOIN (SELECT "orderId", sum(amount) s FROM refunds WHERE "orderId" = ANY($1::text[]) GROUP BY 1) r ON r."orderId" = o.id
+           LEFT JOIN (SELECT "orderId", sum(amount) s FROM payments WHERE "orderId" = ANY($1::text[]) GROUP BY 1) p ON p."orderId" = o.id
           WHERE o.id = ANY($1::text[]) AND COALESCE(r.s, 0) > COALESCE(p.s, 0)`,
         orderIds,
       );

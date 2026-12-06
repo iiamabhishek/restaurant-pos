@@ -11,13 +11,18 @@ const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:4000";
 // Baseline response headers for every page. A Content-Security-Policy is
 // intentionally NOT set here: a strict script-src without a per-request nonce
 // silently stops Next.js hydrating in production, so CSP needs a nonce
-// middleware of its own. camera=(self) is kept for the order-ticket QR scanner.
+// proxy of its own (proxy.ts); see docs/WEB-CSP.md for the report-only rollout.
+// camera=(self) is kept for the order-ticket QR scanner.
 const SECURITY_HEADERS = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "SAMEORIGIN" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Permissions-Policy", value: "camera=(self), microphone=(), geolocation=(), payment=()" },
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  // This is a private management application, not a public website: keep every
+  // page and file out of search results. Crawlers must still be allowed to FETCH
+  // pages to see this header, so robots.txt does not disallow anything.
+  { key: "X-Robots-Tag", value: "noindex, nofollow" },
   { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
 ];
 

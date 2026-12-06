@@ -42,6 +42,7 @@ export interface BranchSettings {
   taxMode: TaxMode;
   taxLabel: string | null;
   taxId: string | null;
+  ticketMode: "KDS" | "BILL_ONLY";
   autoConfirmOrders: boolean;
   autoConfirmReservations: boolean;
   kioskToken: string | null;
@@ -77,7 +78,7 @@ export type DisplayRestaurant = Pick<
 >;
 export type DisplayBranch = Pick<
   BranchSettings,
-  "id" | "name" | "address" | "phone" | "gstNumber" | "country" | "taxRegime" | "taxMode" | "taxLabel" | "taxId"
+  | "id" | "name" | "address" | "phone" | "gstNumber" | "country" | "taxRegime" | "taxMode" | "taxLabel" | "taxId" | "ticketMode"
 >;
 
 export function useDisplaySettings(branchId: string | null) {
@@ -91,11 +92,12 @@ export function useDisplaySettings(branchId: string | null) {
   });
 }
 
-export function useUpdateRestaurantSettings(branchId: string | null) {
+export function useUpdateRestaurantSettings() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (dto: RestaurantSettingsDto) => api.patch("/settings/restaurant", dto),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["settings", branchId] }),
+    // Currency and time zone belong to the restaurant and affect every branch.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["settings"] }),
   });
 }
 

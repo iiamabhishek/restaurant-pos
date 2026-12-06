@@ -1,5 +1,6 @@
 "use client";
 
+import { uuid } from "@/lib/uuid";
 import type { IngredientUnit } from "@nodedr-restaurant/types";
 import { useMemo, useRef, useState } from "react";
 import { selectClass } from "@/components/inventory/production-entry-dialog";
@@ -110,7 +111,7 @@ export function ManufacturingBatchDialog({ branchId, open, onOpenChange }: { bra
 
   const submit = () => {
     setError(null);
-    if (!key.current) key.current = `mfg-${crypto.randomUUID()}`;
+    if (!key.current) key.current = `mfg-${uuid()}`;
     post.mutate({ ...body(), idempotencyKey: key.current }, {
       onSuccess: (r) => { toast.success(`Batch ${r.entryNo} posted${priceMode === "new" ? " and menu price updated" : ""}`); reset(); onOpenChange(false); },
       onError: (e) => {

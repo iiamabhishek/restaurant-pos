@@ -1,0 +1,80 @@
+name: PR label command
+
+# Lets a pull request's author (and the repository owner) add or remove labels
+# from a fixed allowlist by commenting on the PR:
+#
+#   /label add bug
+#   /label remove area: installer
+#
+# Several commands may go in one comment, one per line. Security notes:
+#   * issue_comment runs from the default branch and nothing from the PR is
+#     checked out or executed, so it is safe for fork PRs.
+#   * Only the PR author or the repository owner is honoured.
+#   * Only labels in ALLOWED below can be touched; anything else is ignored.
+#   * Comment text reaches the script through environment variables only.
+#   * An edited comment only runs lines that are new or changed, so fixing an
+#     unrelated sentence never re-applies an old command, and deleting a line
+#     changes nothing.
+on:
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: label-command-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    if: >-
+      github.event.issue.pull_request &&
+      contains(github.event.comment.body, '/label ') &&
+      (github.event.comment.user.login == github.event.issue.user.login ||
+       github.event.comment.author_association == 'OWNER')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Apply label commands
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+          NEW_BODY: ${{ github.event.comment.body }}
+          OLD_BODY: ${{ github.event.changes.body.from }}
+        run: |
+          set -u
+          ALLOWED=(
+            "bug" "enhancement" "documentation" "dependencies"
+            "good first issue" "help wanted" "question" "accessibility"
+            "area: ci" "area: installer" "area: pos" "area: qr ordering"
+            "area: billing" "area: accounting" "area: inventory"
+          )
+          norm() { printf '%s' "$1" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g'; }
+          is_allowed() { local a; for a in "${ALLOWED[@]}"; do [ "$a" = "$1" ] && return 0; done; return 1; }
+
+          # Command lines that already existed before an edit are not re-run.
+          declare -A seen=()
+          while IFS= read -r line; do seen["$(norm "$line")"]=1; done <<< "$OLD_BODY"
+
+          while IFS= read -r raw; do
+            line="$(norm "$raw")"
+            [[ "$line" =~ ^/label[[:space:]]+(add|remove)[[:space:]]+(.+)$ ]] || continue
+            [ -n "${seen[$line]:-}" ] && continue
+            action="${BASH_REMATCH[1]}"
+            label="$(norm "${BASH_REMATCH[2]}")"
+            if ! is_allowed "$label"; then
+              echo "Ignoring label outside the allowlist: $label"
+              continue
+            fi
+            if [ "$action" = add ]; then
+              gh api -X POST "repos/$REPO/issues/$PR/labels" -f "labels[]=$label" >/dev/null
+              echo "Added: $label"
+            else
+              enc="$(jq -rn --arg l "$label" '$l|@uri')"
+              gh api -X DELETE "repos/$REPO/issues/$PR/labels/$enc" >/dev/null 2>&1 || true
+              echo "Removed: $label"
+            fi
+          done <<< "$NEW_BODY"

@@ -13,11 +13,8 @@ import {
 } from '@nodedr-restaurant/types';
 import { Auth } from '../common/decorators/auth.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import {
-  EXPORT_TYPES,
-  isExportFormat,
-  renderReport,
-} from '../modules/reports/export';
+import { EXPORT_TYPES, isExportFormat } from '../modules/reports/export';
+import { renderReportOffloaded as renderReport } from '../modules/reports/export-offload';
 import { AuditService } from './audit.service';
 
 @ApiTags('audit-logs')

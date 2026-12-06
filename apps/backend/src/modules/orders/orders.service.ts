@@ -6,8 +6,10 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { foreignKeyViolation } from '../../common/foreign-key-error';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { websiteBlockedItemsWhere } from './website-orderable';
 import {
   canTransitionKot,
   KOT_STARTED_STATUSES,
@@ -29,6 +31,7 @@ import { WebhooksService } from '../webhooks/webhooks.service';
 import { resolveProfile } from './escpos/encoder';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertMenuItemsAvailable } from '../menu/item-availability';
+import { assertSaleCurrency, moneyFormatter } from '../../common/money';
 import { zonedRange } from '../../common/time';
 import { RealtimeGateway } from '../../realtime/realtime.gateway';
 import {
@@ -37,6 +40,7 @@ import {
   round2,
   toEffectiveInclusiveUnitPrice,
 } from './pricing';
+import { joinOrderNotes } from './order-notes';
 import {
   affordableLoyaltyPoints,
   computeBill,
@@ -56,6 +60,7 @@ import { VerifactuService } from '../verifactu/verifactu.service';
 import { fromMinor } from '../../payment-gateways/money';
 
 const KOT_FORWARD_STATUSES = [
+  'HELD',
   'ACCEPTED',
   'PREPARING',
   'READY',
@@ -142,11 +147,7 @@ export class OrdersService {
     menuItemIds: string[],
   ) {
     const hidden = await this.prisma.menuItem.findMany({
-      where: {
-        id: { in: menuItemIds },
-        branchId,
-        category: { showOnWebsite: false },
-      },
+      where: websiteBlockedItemsWhere(branchId, menuItemIds),
       select: { name: true },
     });
     if (hidden.length > 0) {
@@ -206,22 +207,28 @@ export class OrdersService {
        * sent later): stamped with when it was sold, and it never reaches the
        * kitchen, occupies a table or raises a "new order" alert.
        */
-      historical?: { createdAt: Date };
+      historical?: { createdAt: Date; currency?: string };
       /** Table self-ordering: how the guest will pay, and whether the kitchen waits for an online payment. */
       payIntent?: 'CASH' | 'ONLINE';
       heldForPayment?: boolean;
     } = {},
   ) {
     const channel = options.channel ?? 'STAFF';
-    // Online orders wait for a staff member to accept them unless this
-    // branch is set to auto-confirm (Settings > Online orders).
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: branchId },
+      select: {
+        taxMode: true,
+        autoConfirmOrders: true,
+        restaurant: { select: { currency: true } },
+      },
+    });
+    if (!branch) throw new NotFoundException('Branch not found');
+    const { taxMode } = branch;
+    const currency = branch.restaurant.currency;
+    // Online orders wait for staff approval unless this branch auto-confirms them.
     let acceptance: 'NOT_REQUIRED' | 'PENDING' | 'ACCEPTED' = 'NOT_REQUIRED';
     if (options.requireAcceptance) {
-      const branch = await this.prisma.branch.findUnique({
-        where: { id: branchId },
-        select: { autoConfirmOrders: true },
-      });
-      acceptance = branch?.autoConfirmOrders ? 'ACCEPTED' : 'PENDING';
+      acceptance = branch.autoConfirmOrders ? 'ACCEPTED' : 'PENDING';
     }
     const menuItemIds = [...new Set(dto.items.map((i) => i.menuItemId))];
     if (channel === 'ONLINE')
@@ -254,7 +261,6 @@ export class OrdersService {
           : m,
       ]),
     );
-    const taxMode = await this.getBranchTaxMode(branchId);
 
     const modifierIds = [...new Set(dto.items.flatMap((i) => i.modifierIds))];
     const modifiers = await this.prisma.modifier.findMany({
@@ -295,6 +301,10 @@ export class OrdersService {
       }
     }
 
+    const recipeVersionByStockIng = await this.recipeVersionByStockIngredient(
+      branchId,
+      menuItemById,
+    );
     const lineInputs = dto.items.map((cartItem) =>
       this.buildLine(
         cartItem,
@@ -302,12 +312,14 @@ export class OrdersService {
         modifierById,
         taxMode,
         channel !== 'ONLINE',
+        recipeVersionByStockIng,
       ),
     );
     const totals = computeOrderTotals(lineInputs.map((l) => l.priced));
     if (options.minOrderAmount && totals.subtotal < options.minOrderAmount) {
+      const money = moneyFormatter(currency);
       throw new BadRequestException(
-        `Minimum order for online ordering is ₹${options.minOrderAmount}. Your items come to ₹${totals.subtotal}.`,
+        `Minimum order for online ordering is ${money.format(options.minOrderAmount)}. Your items come to ${money.format(totals.subtotal)}.`,
       );
     }
 
@@ -364,7 +376,7 @@ export class OrdersService {
         }
         if (totals.subtotal < Number(zone.minOrderAmount)) {
           throw new BadRequestException(
-            `Minimum order for ${zone.name} is ₹${Number(zone.minOrderAmount)}`,
+            `Minimum order for ${zone.name} is ${moneyFormatter(currency).format(Number(zone.minOrderAmount))}`,
           );
         }
         delivery.deliveryZoneId = zone.id;
@@ -385,6 +397,15 @@ export class OrdersService {
     }
 
     const order = await this.prisma.$transaction(async (tx) => {
+      if (options.historical?.currency) {
+        // Keep a simultaneous change in Settings ordered with the sale insert.
+        const [restaurant] = await tx.$queryRaw<{ currency: string }[]>`
+          SELECT r.currency FROM restaurants r JOIN branches b ON b."restaurantId" = r.id
+          WHERE b.id = ${branchId} FOR SHARE OF r
+        `;
+        if (!restaurant) throw new NotFoundException('Restaurant not found');
+        assertSaleCurrency(options.historical.currency, restaurant.currency);
+      }
       // An offline sale already happened. A later pause cannot invalidate it on sync.
       if (!options.historical)
         await this.assertItemsForSale(tx, branchId, menuItemIds);
@@ -440,6 +461,7 @@ export class OrdersService {
               nameSnapshot: line.menuItem.name,
               unitPriceSnapshot: line.menuItem.price,
               taxRateSnapshot: line.menuItem.taxRatePercent,
+              recipeVersion: line.menuItem.recipeVersion,
               quantity: line.cartItem.quantity,
               lineTotal: line.priced.lineTotal,
               kitchenNote: line.cartItem.kitchenNote,
@@ -505,7 +527,7 @@ export class OrdersService {
         await this.notifications.notifyByPermission(branchId, 'orders.accept', {
           type: 'order.pending',
           title: 'New online order — accept?',
-          body: `Order ${full.orderNumber} (${full.type.replace('_', ' ')})${who ? ` — ${who}` : ''} · ₹${Number(full.totalAmount)}`,
+          body: `Order ${full.orderNumber} (${full.type.replace('_', ' ')})${who ? ` — ${who}` : ''} · ${moneyFormatter(currency).format(Number(full.totalAmount))}`,
           entity: 'Order',
           entityId: full.id,
         });
@@ -584,6 +606,10 @@ export class OrdersService {
       throw new BadRequestException('One or more modifiers are invalid');
     }
 
+    const recipeVersionByStockIng = await this.recipeVersionByStockIngredient(
+      branchId,
+      menuItemById,
+    );
     const lineInputs = items.map((cartItem) =>
       this.buildLine(
         cartItem,
@@ -591,6 +617,7 @@ export class OrdersService {
         modifierById,
         taxMode,
         !options.websiteOnly && !options.enforceModifierLimits,
+        recipeVersionByStockIng,
       ),
     );
 
@@ -606,6 +633,7 @@ export class OrdersService {
               nameSnapshot: line.menuItem.name,
               unitPriceSnapshot: line.menuItem.price,
               taxRateSnapshot: line.menuItem.taxRatePercent,
+              recipeVersion: line.menuItem.recipeVersion,
               quantity: line.cartItem.quantity,
               lineTotal: line.priced.lineTotal,
               kitchenNote: line.cartItem.kitchenNote,
@@ -916,14 +944,14 @@ export class OrdersService {
         // A fiscal rejection below rolls back this entire batch as well.
         await tx.order.deleteMany({ where: { id: { in: ids }, branchId } });
       } catch (error) {
+        const fk = foreignKeyViolation(error);
         if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2003' &&
+          fk &&
           [
             'payments_orderId_fkey',
             'refunds_orderId_fkey',
             'gateway_order_history',
-          ].includes(String(error.meta?.constraint))
+          ].includes(fk.constraint)
         ) {
           throw new ConflictException(
             'Orders with payment or refund history cannot be deleted. Refund or void the transaction as appropriate, or review pending gateway activity.',
@@ -2762,12 +2790,22 @@ export class OrdersService {
       // checkout time for the merged bill, same as any other order.
       const totals = computeOrderTotals(lines);
 
+      // The source's items (and any allergy warning written on its order) now live
+      // on the target; the kitchen only reads the target's notes from here on.
       const result = await tx.order.update({
         where: { id: targetOrderId },
         data: {
           subtotal: totals.subtotal,
           taxAmount: totals.taxAmount,
           totalAmount: totals.subtotal,
+          ...(source.notes?.trim()
+            ? {
+                notes: joinOrderNotes(
+                  target.notes,
+                  `${source.orderNumber}: ${source.notes}`,
+                ),
+              }
+            : {}),
         },
         include: { items: true },
       });
@@ -2776,7 +2814,10 @@ export class OrdersService {
         where: { id: sourceOrderId },
         data: {
           status: 'CANCELLED',
-          notes: `Merged into order ${target.orderNumber}`,
+          notes: joinOrderNotes(
+            `Merged into order ${target.orderNumber}`,
+            source.notes,
+          ),
         },
       });
 
@@ -2873,7 +2914,7 @@ export class OrdersService {
           guestCount: order.guestCount,
           customerId: order.customerId,
           guestName: order.guestName,
-          notes: `Split from ${order.orderNumber}`,
+          notes: joinOrderNotes(order.notes, `Split from ${order.orderNumber}`),
           clientRequestId: `split:${dto.requestId}`,
           createdById: userId,
           subtotal: 0,
@@ -2906,6 +2947,7 @@ export class OrdersService {
             nameSnapshot: item.nameSnapshot,
             unitPriceSnapshot: item.unitPriceSnapshot,
             taxRateSnapshot: item.taxRateSnapshot,
+            recipeVersion: item.recipeVersion,
             quantity: q,
             lineTotal: moved,
             kitchenNote: item.kitchenNote,
@@ -2953,12 +2995,45 @@ export class OrdersService {
     return this.getOrder(branchId, created.id);
   }
 
+  /**
+   * One query for every stock ingredient on the cart: the active
+   * ProductRecipe version per stock ingredient id, snapped onto each order
+   * line at sale time (null when the item has no stock ingredient or no
+   * active recipe). Batched here so buildLine stays pure and order creation
+   * does not issue one recipe query per cart line.
+   */
+  private async recipeVersionByStockIngredient(
+    branchId: string,
+    menuItemById: Map<string, Prisma.MenuItemGetPayload<Record<string, never>>>,
+  ): Promise<Map<string, number>> {
+    const ids = [
+      ...new Set(
+        [...menuItemById.values()]
+          .map((m) => m.stockIngredientId)
+          .filter((id): id is string => id != null),
+      ),
+    ];
+    const byStock = new Map<string, number>();
+    if (!ids.length) return byStock;
+    const recipes = await this.prisma.productRecipe.findMany({
+      where: { branchId, outputIngredientId: { in: ids }, isActive: true },
+      select: { outputIngredientId: true, version: true },
+      orderBy: [{ outputIngredientId: 'asc' }, { version: 'desc' }],
+    });
+    for (const r of recipes) {
+      if (!byStock.has(r.outputIngredientId))
+        byStock.set(r.outputIngredientId, r.version);
+    }
+    return byStock;
+  }
+
   private buildLine(
     cartItem: CartItemDto,
     menuItemById: Map<string, Prisma.MenuItemGetPayload<Record<string, never>>>,
     modifierById: Map<string, Prisma.ModifierGetPayload<Record<string, never>>>,
     taxMode: TaxMode,
     allowCustomPortion: boolean,
+    recipeVersionByStockIng: Map<string, number> = new Map(),
   ) {
     const menuItem = menuItemById.get(cartItem.menuItemId);
     if (!menuItem) throw new BadRequestException('Menu item not found');
@@ -3032,6 +3107,11 @@ export class OrdersService {
         // names are printed under the item, so they are not double-counted.
         price: unitPriceInclusive,
         taxRatePercent,
+        // Active recipe version for this item's stock ingredient, looked up
+        // once per order (batched); null when there is none.
+        recipeVersion: menuItem.stockIngredientId
+          ? (recipeVersionByStockIng.get(menuItem.stockIngredientId) ?? null)
+          : null,
       },
       selectedModifiers,
       priced,
@@ -3139,10 +3219,30 @@ export class OrdersService {
       },
       include: { items: true },
     });
+    if (due.length === 0) return 0;
+    const branches = await this.prisma.branch.findMany({
+      where: { id: { in: [...new Set(due.map((o) => o.branchId))] } },
+      select: { id: true, ticketMode: true },
+    });
+    const ticketModeByBranch = new Map(
+      branches.map((b) => [b.id, b.ticketMode]),
+    );
     for (const order of due) {
-      await this.prisma.$transaction((tx) =>
+      const branch = { ticketMode: ticketModeByBranch.get(order.branchId) };
+      // BILL_ONLY branches have no kitchen to release to for counter-service
+      // (staff POS) orders — skip them so they don't get re-processed.
+      if (branch?.ticketMode === 'BILL_ONLY' && order.channel === 'STAFF') {
+        // Clear scheduledFor so this order isn't re-evaluated every run.
+        await this.prisma.order.update({
+          where: { id: order.id },
+          data: { scheduledFor: null },
+        });
+        continue;
+      }
+      const created = await this.prisma.$transaction((tx) =>
         this.generateKots(tx, order.id, order.branchId, order.items),
       );
+      if (!created) continue;
       this.realtime.emitToBranch(order.branchId, 'kot.updated', {
         orderId: order.id,
       });
@@ -3172,7 +3272,21 @@ export class OrdersService {
     orderId: string,
     branchId: string,
     orderItems: { id: string; menuItemId: string }[],
-  ) {
+  ): Promise<boolean> {
+    // Branches that do not run a Kitchen Display opt out of kitchen tickets
+    // for counter-service (staff POS) orders: those are bills only. QR, kiosk
+    // and online orders still reach the kitchen so food gets prepared.
+    const branch = await tx.branch.findUnique({
+      where: { id: branchId },
+      select: { ticketMode: true },
+    });
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      select: { channel: true },
+    });
+    if (branch?.ticketMode === 'BILL_ONLY' && order?.channel === 'STAFF') {
+      return false;
+    }
     const stationLookup = await tx.menuItem.findMany({
       where: { id: { in: orderItems.map((i) => i.menuItemId) } },
       select: { id: true, stationId: true },
@@ -3207,6 +3321,7 @@ export class OrdersService {
         stationId,
       });
     }
+    return true;
   }
 
   // Moves a kitchen ticket one step forward (NEW -> ACCEPTED -> PREPARING ->
@@ -3249,6 +3364,7 @@ export class OrdersService {
 
     const now = new Date();
     const stamps: Prisma.KotUpdateManyMutationInput = {};
+    if (target === 'HELD') stamps.heldAt = now;
     if (target === 'ACCEPTED') stamps.acceptedAt = now;
     if (target === 'READY') stamps.readyAt = now;
     if (target === 'SERVED') stamps.servedAt = now;
@@ -3267,10 +3383,14 @@ export class OrdersService {
           'This ticket was just updated by someone else - refresh to see its current state',
         );
       }
-      await tx.kotItem.updateMany({
-        where: { kotId },
-        data: { status: target },
-      });
+      // KotItems have no HELD status: they stay NEW while the ticket waits on
+      // hold and advance when it is fired.
+      if (target !== 'HELD') {
+        await tx.kotItem.updateMany({
+          where: { kotId },
+          data: { status: target },
+        });
+      }
       return tx.kot.findUniqueOrThrow({ where: { id: kotId } });
     });
 

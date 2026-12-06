@@ -1,6 +1,6 @@
 {
   "name": "orderrestro-mobile",
-  "version": "1.47.0",
+  "version": "1.47.7",
   "private": true,
   "description": "OrderRestro staff and rider app for Android and iOS (Capacitor).",
   "scripts": {
@@ -28,6 +28,7 @@
   },
   "overrides": {
     "minimatch": "^11.0.9",
-    "glob": "^14.0.6"
+    "glob": "^14.0.6",
+    "tar": "^8.0.2"
   }
 }

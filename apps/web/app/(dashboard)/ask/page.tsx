@@ -1,5 +1,6 @@
 "use client";
 
+import { uuid } from "@/lib/uuid";
 import { useStaffFormat } from "@/hooks/use-staff-format";
 import { useI18n } from "@/lib/i18n/context";
 import * as React from "react";
@@ -293,7 +294,7 @@ export default function AskAssistantPage() {
       setAttachedFiles((prev) => [
         ...prev,
         {
-          id: crypto.randomUUID(),
+          id: uuid(),
           name: file.name || translate("Pasted image"),
           mimeType: file.type || "image/png",
           data: base64Data,
@@ -817,6 +818,7 @@ export default function AskAssistantPage() {
               onClick={toggleSidebar}
               className="h-8 w-8 rounded-lg shrink-0 text-muted-foreground hover:text-foreground md:hidden"
               title={sidebarOpen ? translate("Hide conversations") : translate("Show conversations")}
+              aria-label={sidebarOpen ? translate("Hide conversations") : translate("Show conversations")}
             >
               <MessageSquare className="h-4 w-4" />
             </Button>

@@ -24,7 +24,9 @@ dine-in, takeaway, delivery and kitchen operations.
 
 Developed by [NodeDR Infotech Private Limited](https://www.nodedr.com/)
 
-**[Try OrderRestro](https://orderrestro.nodedr.com/)** · **[Case study](https://www.raktimranjit.com/projects/orderrestro)** · **[Maintainer: Raktim Ranjit](https://www.raktimranjit.com/)**
+**Powered by [SendLayer](https://sendlayer.com/?utm_source=orderrestro&utm_campaign=opensource-sponsorship).**
+
+**[Try the live demo](https://orderrestro-demo.nodedrdev.com/demo)** (sample data, no sign-up, resets every 3 hours) · **[Try OrderRestro](https://orderrestro.nodedr.com/)** · **[Case study](https://www.raktimranjit.com/projects/orderrestro)** · **[Maintainer: Raktim Ranjit](https://www.raktimranjit.com/)**
 
 <p align="center">
   <a href="https://orderrestro.nodedr.com/"><img src="https://img.shields.io/badge/Go%20to%20the%20OrderRestro%20website-orderrestro.nodedr.com-E0234E?style=for-the-badge" alt="Go to the OrderRestro website"></a>
@@ -63,7 +65,7 @@ Pick the one that fits. The server (back office, tills, kitchen display) runs on
 | **Windows 10/11** | [Get it from the Microsoft Store](https://apps.microsoft.com/detail/9NRG9BVFCMN5), or run `winget install --id 9NRG9BVFCMN5 --source msstore` in PowerShell ([build notes](windows/msix/README.md)) |
 | **Downloads and checksums** | [Latest release](https://github.com/Raktim94/nodedr-restaurant-pos/releases/latest) (`.deb` for amd64 and arm64, with `.sha256` files) |
 
-After the server is up, open it in a browser and create your restaurant at `/signup`. Details, Docker setup and manual install are in [Quick start](#quick-start).
+After the server is up, open it in a browser and create your restaurant at `/signup`. First-run setup asks for a setup token that only the server operator can read; see [docs/FIRST-RUN-SETUP.md](docs/FIRST-RUN-SETUP.md). Details, Docker setup and manual install are in [Quick start](#quick-start).
 
 ## Integrate with AI Coding Agents
 
@@ -208,10 +210,30 @@ a Settings area (restaurant + branch details, per-branch tax regime — India
 GST/US Sales Tax/EU VAT/Spain IVA, tax-inclusive or -exclusive menu
 pricing) and staff account management (create/deactivate staff, assign
 roles) under **Settings** in the sidebar, photo upload on menu items, and
-a language switcher for English, Spanish, French and Brazilian Portuguese in the staff dashboard
+a language switcher for English, Spanish, French, Italian and Brazilian Portuguese in the staff dashboard
 and on the guest QR ordering page. Staff can switch languages from the top bar while working.
 The browser remembers the choice. Restaurant records, including customer and dish names, keep
 the text entered by staff.
+
+### What's new in 1.47.8
+
+Kitchen tickets can be held and fired for course pacing (a separate Hold button; the normal Accept step is unchanged). Two new reports compare what recipes say you should have used with what production actually consumed: production variance and sales vs actual usage. Public QR orders are size-bounded, a report-only Content-Security-Policy with nonces is rolled out, setup errors and allergen validation follow the staff language, and scheduled-order release is batched. Three additive database migrations; update straight from 1.47.7. See [CHANGELOG-1.47.8](docs/CHANGELOG-1.47.8.md).
+
+### What's new in 1.47.7
+
+The POS menu cards are now all the same size and fit the pane they sit in, so names no longer split mid-word and a dish with a production-cost line no longer stretches its row. Payments and the offline queue work on plain-http local network servers, the app stays signed in when the server is briefly unreachable, and a phone-only sale refused by the server syncs once the dish exists there. See [CHANGELOG-1.47.7](docs/CHANGELOG-1.47.7.md).
+
+### What's new in 1.47.5
+
+The sidebar no longer opens by itself on hover or keyboard focus; the compact icons are plain links you can click straight away, and only the toggle in the top bar opens or closes it. See [CHANGELOG-1.47.5](docs/CHANGELOG-1.47.5.md).
+
+### What's new in 1.47.4
+
+UPI payment QR codes open correctly in UPI apps for personal and BharatPe-style ids ("bank name can't load" is fixed); new tables no longer stack on top of existing ones; sidebar pin button reachable; KDS and POS announce changes to screen readers; optional allergen declarations (off by default). See [CHANGELOG-1.47.4](docs/CHANGELOG-1.47.4.md).
+
+### What's new in 1.47.3
+
+Security: restaurants sharing one server are kept apart even when a request omits the branch; PIN sign-in locks per account. Allergy notes survive merging and splitting orders. See [CHANGELOG-1.47.3](docs/CHANGELOG-1.47.3.md). Earlier in 1.47.2: first-run setup needs a server-side setup token, sign-up stays closed after the first owner, and the app asks search engines not to index it. See [FIRST-RUN-SETUP](docs/FIRST-RUN-SETUP.md).
 
 ### What's new in 1.47.0
 
@@ -273,9 +295,9 @@ Start with the [screenshot-guided tutorial](./TUTORIAL.md) for the full
 first-run walkthrough. It covers sign-up, setup, daily service, and the
 management tools with **56 screenshots of the app**.
 
-1. **Set up your restaurant.** Create the owner account, then enter your
-   restaurant details, branch address, currency, timezone, tax settings, and
-   UPI payee in **Settings**.
+1. **Set up your restaurant.** At signup, confirm the first branch’s country
+   and tax regime, plus the restaurant’s currency and time zone. You can edit
+   them in **Settings → General**, along with the branch address and UPI payee.
 2. **Add the menu and floor.** Create categories, dishes, options and combos;
    add floors and tables. Add ingredients and recipes if you want stock usage
    and food cost tracked automatically.
@@ -369,7 +391,7 @@ Postgres over the originally-specced SQLite — is in
 | Tables | TanStack Table |
 | Charts | Recharts |
 | Drag & drop | dnd-kit (floor designer, KDS columns) |
-| i18n | Lightweight client-side context (`apps/web/lib/i18n`) — English, Spanish, French and Brazilian Portuguese, no routing/middleware |
+| i18n | Lightweight client-side context (`apps/web/lib/i18n`) — English, Spanish, French, Italian and Brazilian Portuguese, no routing/middleware |
 | Auth | JWT (httpOnly cookie) + PIN quick-switch, optional TOTP 2FA |
 | Containers | Docker + Docker Compose |
 
@@ -520,6 +542,8 @@ docs/           Screenshots and supplementary docs
 
 ## Documentation
 
+- [Set up transactional email with SendLayer](docs/sendlayer-email.md) (optional SMTP provider; each installation uses its own account).
+
 | Doc | What's in it |
 |---|---|
 | [`PROJECT.md`](./PROJECT.md) | Source of truth — full vision, non-negotiable principles, complete 20-module scope, current status |
@@ -569,6 +593,10 @@ docs/           Screenshots and supplementary docs
   negative rather than fail a paid order over a recipe-modeling gap; waste
   logging uses the same function with `allowNegative: false`, since it has
   no such urgency. See `apps/backend/src/modules/inventory/stock.service.ts`.
+
+## Email sponsor
+
+**Powered by [SendLayer](https://sendlayer.com/?utm_source=orderrestro&utm_campaign=opensource-sponsorship).** SendLayer sponsors OrderRestro with email service for the project. Self-hosted users can choose SendLayer or another SMTP provider. See the [SendLayer setup guide](docs/sendlayer-email.md).
 
 ## Sponsor OrderRestro
 

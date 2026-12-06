@@ -193,8 +193,7 @@ export class AuthController {
   // business instance, not an unclaimed install).
   @Get('setup-status')
   async setupStatus() {
-    const isSetup = await this.authService.hasAnyRestaurant();
-    return { isSetup };
+    return this.authService.signupState();
   }
 
   private setSessionCookie(res: Response, token: string) {

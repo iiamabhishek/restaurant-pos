@@ -1,3 +1,7 @@
+<!-- PR title must read `type(scope): summary`, e.g. `fix(orders): round loyalty
+     balance with a set`. Types: feat fix perf refactor docs test build ci chore revert.
+     See CONTRIBUTING.md > Commit messages. -->
+
 ## What changed
 
 <!-- What this PR does, and why — the why matters more than the what,
@@ -15,6 +19,8 @@
 
 ## Checklist
 
+- [ ] PR title and every commit follow `type(scope): summary` (no WIP/fixup commits)
+- [ ] One concern only, no unrelated formatting or lockfile changes
 - [ ] `pnpm lint` passes
 - [ ] `pnpm typecheck` passes
 - [ ] `pnpm build` passes

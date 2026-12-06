@@ -3,14 +3,13 @@
 import { useI18n } from "@/lib/i18n/context";
 import type { SessionUser } from "@nodedr-restaurant/types";
 import { Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { EntityDialogHost } from "@/components/layout/entity-dialog-host";
 import { NotificationBell } from "@/components/notifications/notification-bell";
 import { useBranch } from "@/hooks/use-branch";
 import { useDisplaySettings } from "@/hooks/use-settings";
 import { StaffCurrencyContext } from "@/hooks/use-staff-format";
-import { setDefaultCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { BrandFooter } from "./brand-footer";
 import { BranchSwitcher } from "./branch-switcher";
@@ -65,37 +64,20 @@ export function AppShell({
 }) {
   const { t: translate } = useI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
-  // Desktop sidebar is compact (icons) by default so the page gets the room. The toggle button pins it open or
-  // compact (remembered per browser; mouse, touch and keyboard all work). On top of that, hovering with a mouse or
-  // tabbing into it shows it expanded as an overlay without moving the page. Only an explicit "0" means "pinned open".
+  // Desktop sidebar is compact (icons) by default so the page gets the room. It never opens by itself: not on
+  // hover and not on keyboard focus. Only the toggle button in the top bar pins it open or compact, and that choice
+  // is remembered per browser. In the compact rail every icon is a normal link (name shown as a tooltip).
   const [collapsed, setCollapsed] = useState(true);
-  // Hover and keyboard focus are separate reasons to show the full sidebar.
-  // Sharing one state let a pointer-leave timer collapse it while someone was
-  // still tabbing through the links (and unmount the focused link with it).
-  const [hoverPeek, setHoverPeek] = useState(false);
-  const [focusWithin, setFocusWithin] = useState(false);
-  // Hover opens the sidebar only when the mouse rests on it (a short delay), and closes it a moment after leaving,
-  // so sweeping across it to reach the page does not make it flicker open and shut.
-  const peekTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scheduleHover = (on: boolean) => {
-    if (peekTimer.current) clearTimeout(peekTimer.current);
-    // Hover and focus are independent reasons to stay open (`expanded` is their union), so leaving with the
-    // pointer always clears hover - even while focus is inside. Skipping it when focus was inside left hover
-    // stuck on after focus later moved away, and the sidebar stayed open with nobody on it.
-    peekTimer.current = setTimeout(() => setHoverPeek(on), on ? 150 : 250);
-  };
-  useEffect(() => () => { if (peekTimer.current) clearTimeout(peekTimer.current); }, []);
   useEffect(() => {
     let v = true;
     try { v = localStorage.getItem("orderrestro.sidebar.collapsed") !== "0"; } catch { /* storage blocked */ }
     const t = setTimeout(() => setCollapsed(v), 0);
     return () => clearTimeout(t);
   }, []);
-  const expanded = !collapsed || hoverPeek || focusWithin;
+  const expanded = !collapsed;
   const toggle = () => setCollapsed((c) => { const n = !c; try { localStorage.setItem("orderrestro.sidebar.collapsed", n ? "1" : "0"); } catch { /* storage blocked */ } return n; });
   const { branchId: shellBranch } = useBranch();
   const { data: shellDisplay } = useDisplaySettings(shellBranch);
-  const currency = setDefaultCurrency(shellDisplay?.restaurant.currency);
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
@@ -106,29 +88,15 @@ export function AppShell({
       >
         {translate("Skip to content")}
       </a>
-      <StaffCurrencyContext.Provider value={currency}>
+      <StaffCurrencyContext.Provider value={shellDisplay?.restaurant.currency}>
       <div className="flex min-h-0 flex-1">
       {/* Desktop sidebar */}
       <aside
         id="app-sidebar"
         aria-label={translate("Main navigation")}
         className={`relative hidden shrink-0 transition-[width] duration-200 motion-reduce:transition-none lg:block ${collapsed ? "w-[4.5rem]" : "w-64"}`}
-        onPointerEnter={(e) => { if (e.pointerType === "mouse") scheduleHover(true); }}
-        onPointerLeave={(e) => { if (e.pointerType === "mouse") scheduleHover(false); }}
-        onFocus={() => {
-          setFocusWithin(true);
-          // A pending hover timer must not close the sidebar under the keyboard.
-          if (peekTimer.current) {
-            clearTimeout(peekTimer.current);
-            peekTimer.current = null;
-          }
-        }}
-        onBlur={(e) => {
-          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-          setFocusWithin(false);
-        }}
       >
-        <div className={`absolute inset-y-0 left-0 z-30 flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-200 motion-reduce:transition-none ${expanded ? "w-64" : "w-[4.5rem]"} ${collapsed && expanded ? "shadow-xl" : ""}`}>
+        <div className={`absolute inset-y-0 left-0 z-30 flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-200 motion-reduce:transition-none ${expanded ? "w-64" : "w-[4.5rem]"}`}>
           <div className={`flex h-16 items-center gap-2 ${expanded ? "px-5" : "justify-center px-2"}`}>
             {expanded ? <RestaurantBrand /> : <Logo />}
           </div>

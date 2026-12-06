@@ -12,7 +12,8 @@
 #
 # Pass --demo to also load seed data (a sample restaurant, menu, and a
 # owner@demo.local login) for trying the app out. Without it, sign up your
-# own restaurant at /signup — no demo data is created.
+# own restaurant at /signup using the one-time setup token this script prints
+# — no demo data is created.
 
 set -euo pipefail
 
@@ -154,4 +155,12 @@ if [ "$load_demo" = true ]; then
   echo "(demo account — change the password or remove it before real use)"
 else
   echo "Create your restaurant account at $web_url/signup"
+  # First-run setup needs a token only the server operator can read, so a stranger who finds this
+  # address cannot claim the server. It is stored on the server and printed once in the backend log.
+  setup_token="$(docker exec nodedr-restaurant-backend cat /data/state/setup-token 2>/dev/null | tr -d '[:space:]' || true)"
+  if [ -n "$setup_token" ]; then
+    echo "Setup token (enter it on that page; keep it private): $setup_token"
+  else
+    echo "If the page asks for a setup token, read it with: docker compose logs backend | grep -A2 'SETUP TOKEN'"
+  fi
 fi

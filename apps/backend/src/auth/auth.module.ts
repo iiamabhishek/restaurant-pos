@@ -1,3 +1,4 @@
+import { SetupTokenService } from './setup-token.service';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule, type JwtModuleOptions } from '@nestjs/jwt';
@@ -25,7 +26,7 @@ import { TwoFactorService } from './two-factor.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, TwoFactorService],
-  exports: [AuthService],
+  providers: [AuthService, JwtStrategy, TwoFactorService, SetupTokenService],
+  exports: [AuthService, SetupTokenService],
 })
 export class AuthModule {}

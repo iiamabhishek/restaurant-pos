@@ -1,5 +1,7 @@
 import {
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   BadRequestException,
   ConflictException,
@@ -12,6 +14,7 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   PERMISSIONS,
   STAFF_ROLES,
+  TAX_REGIME_PRESETS,
   type LoginDto,
   type PinLoginDto,
   type RegisterDto,
@@ -20,18 +23,33 @@ import {
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
 import { TwoFactorService } from './two-factor.service';
+import { SetupTokenService } from './setup-token.service';
+import { AttemptLimiter } from './attempt-limiter';
+
+// Arbitrary constant: the Postgres advisory lock that serialises sign-ups.
+const SIGNUP_LOCK_KEY = 7_402_911_001;
 import {
   effectivePermissions,
   permissionInclude,
   type PermissionSource,
 } from './effective-permissions';
 
+// A PIN is 4-8 digits, so guessing it must be slowed per account, not only per address.
+const PIN_MAX_FAILURES = 8;
+const PIN_WINDOW_MS = 15 * 60_000;
+
 @Injectable()
 export class AuthService {
+  private readonly pinAttempts = new AttemptLimiter(
+    PIN_MAX_FAILURES,
+    PIN_WINDOW_MS,
+  );
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly twoFactor: TwoFactorService,
+    private readonly setupToken: SetupTokenService,
   ) {}
 
   private toSessionUser(user: {
@@ -195,13 +213,23 @@ export class AuthService {
     // the network creating another would get an OWNER role - which carries the
     // instance-wide backup, update and sync permissions - so it stays closed
     // unless the host opts in (ALLOW_PUBLIC_SIGNUP=true) to run several tenants.
-    if (
-      process.env.ALLOW_PUBLIC_SIGNUP !== 'true' &&
-      (await this.hasAnyRestaurant())
-    ) {
+    // The very first owner always needs the server-side setup token, so a
+    // freshly exposed install cannot be claimed by whoever finds the URL.
+    const allowPublic = process.env.ALLOW_PUBLIC_SIGNUP === 'true';
+    const hasRestaurant = await this.hasAnyRestaurant();
+    if (hasRestaurant && !allowPublic) {
       throw new ForbiddenException(
         'Sign-up is closed on this server. Ask the restaurant owner to create your account.',
       );
+    }
+    if (!hasRestaurant && !this.setupToken.verify(dto.setupToken)) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        error: 'Forbidden',
+        code: 'SETUP_TOKEN_REQUIRED',
+        message:
+          'A valid setup token is required to set up this server. The server operator can find it in the server console or setup-token file.',
+      });
     }
     const existing = await this.prisma.user.findFirst({
       where: { email: dto.email },
@@ -226,12 +254,32 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
 
+    const region = dto.regionalSettings;
     const owner = await this.prisma.$transaction(async (tx) => {
+      // Serialise every sign-up: two simultaneous first-run requests must not
+      // both pass the "no restaurant yet" check above.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SIGNUP_LOCK_KEY})`;
+      const count = await tx.restaurant.count();
+      if (count > 0 && (!allowPublic || !hasRestaurant)) {
+        throw new ForbiddenException(
+          'Sign-up is closed on this server. Ask the restaurant owner to create your account.',
+        );
+      }
       const restaurant = await tx.restaurant.create({
-        data: { name: dto.restaurantName },
+        data: {
+          name: dto.restaurantName,
+          currency: region?.currency,
+          timezone: region?.timezone,
+        },
       });
       const branch = await tx.branch.create({
-        data: { restaurantId: restaurant.id, name: dto.branchName },
+        data: {
+          restaurantId: restaurant.id,
+          name: dto.branchName,
+          country: region?.country,
+          taxRegime: region?.taxRegime,
+          taxMode: region && TAX_REGIME_PRESETS[region.taxRegime].defaultMode,
+        },
       });
 
       let ownerRoleId = '';
@@ -275,7 +323,19 @@ export class AuthService {
       return user;
     });
 
+    if (!hasRestaurant) this.setupToken.invalidate();
     return this.issueSession(owner);
+  }
+
+  /** What the sign-up UI may know. Reveals nothing about the restaurant. */
+  async signupState() {
+    const isSetup = await this.hasAnyRestaurant();
+    const publicSignup = process.env.ALLOW_PUBLIC_SIGNUP === 'true';
+    return {
+      isSetup,
+      signupOpen: !isSetup || publicSignup,
+      setupTokenRequired: !isSetup,
+    };
   }
 
   async hasAnyRestaurant(): Promise<boolean> {
@@ -301,10 +361,19 @@ export class AuthService {
       );
     }
 
+    const wait = this.pinAttempts.retryAfterSeconds(user.id);
+    if (wait > 0) {
+      throw new HttpException(
+        `Too many incorrect PINs. Try again in ${Math.ceil(wait / 60)} min, or sign in with your password.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     const valid = await bcrypt.compare(dto.pin, user.pinHash);
     if (!valid) {
+      this.pinAttempts.recordFailure(user.id);
       throw new UnauthorizedException('Incorrect PIN');
     }
+    this.pinAttempts.reset(user.id);
 
     return this.issueSession(user);
   }

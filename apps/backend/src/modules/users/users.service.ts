@@ -13,6 +13,7 @@ import {
   UpdateStaffDto,
 } from '@nodedr-restaurant/types';
 import { permissionSatisfied } from '@nodedr-restaurant/types';
+import { foreignKeyViolation } from '../../common/foreign-key-error';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { AuditService } from '../../audit/audit.service';
@@ -268,10 +269,7 @@ export class UsersService {
       // reference to the staff member who created them, so history is never
       // silently lost. Once a staffer has touched a real order they can no
       // longer be hard-deleted — disable them instead (`isActive: false`).
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2003'
-      ) {
+      if (foreignKeyViolation(err)) {
         throw new BadRequestException(
           'This staff account has order, purchase, or inventory history and cannot be deleted. Disable it instead.',
         );

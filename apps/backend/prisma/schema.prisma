@@ -43,6 +43,11 @@ enum TaxMode {
   EXCLUSIVE
 }
 
+enum TicketMode {
+  KDS
+  BILL_ONLY
+}
+
 model Restaurant {
   departments Department[]
   id          String       @id @default(cuid())
@@ -115,6 +120,8 @@ model Restaurant {
 
 model Branch {
   id                String             @id @default(cuid())
+  allergenConfig    AllergenConfig?
+  allergenSubjects  AllergenSubject[]
   restaurantId      String
   restaurant        Restaurant         @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   attendance        Attendance[]
@@ -158,6 +165,7 @@ model Branch {
   taxLabel  String?
   taxId     String?
 
+  ticketMode TicketMode @default(KDS)
   // Online order / table-booking handling: false = staff must accept each
   // one from the dashboard; true = accepted automatically on arrival.
   autoConfirmOrders       Boolean @default(false)
@@ -742,6 +750,7 @@ enum IngredientUnit {
 
 model Ingredient {
   id       String @id @default(cuid())
+  allergenSubject AllergenSubject?
   branchId String
   branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
 
@@ -943,6 +952,7 @@ model ProductionRun {
 
 model Supplier {
   id       String @id @default(cuid())
+  allergenSources AllergenSource[]
   branchId String
   branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
 
@@ -1409,6 +1419,7 @@ model WasteLog {
 
 model MenuItem {
   id         String          @id @default(cuid())
+  allergenSubject AllergenSubject?
   branchId   String
   branch     Branch          @relation(fields: [branchId], references: [id], onDelete: Cascade)
   categoryId String
@@ -1488,6 +1499,7 @@ model ModifierGroup {
 
 model Modifier {
   id      String        @id @default(cuid())
+  allergenSubject AllergenSubject?
   groupId String
   group   ModifierGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
 
@@ -1847,6 +1859,10 @@ model OrderItem {
   // kiosks and customers and a cost must never travel with them.
   portion      String? // HALF | FULL | CUSTOM as ordered; null for plain items
   portionRatio Decimal        @default(1) @db.Decimal(5, 3)
+  // Snapshot of the ProductRecipe.version active when this line was sold, so
+  // sales-based theoretical consumption can be reconstructed after later
+  // recipe edits. Null = no active recipe recorded (older orders).
+  recipeVersion Int?
   cost         OrderItemCost?
 
   modifiers    OrderItemModifier[]
@@ -1893,6 +1909,9 @@ enum PayIntent {
 
 enum KotStatus {
   NEW
+  // Held: ticket accepted by the system but withheld from the kitchen until
+  // fired. Used for course pacing so dishes hit the pass at the right time.
+  HELD
   ACCEPTED
   PREPARING
   READY
@@ -1925,6 +1944,7 @@ model Kot {
   lastPrintError String?
 
   createdAt  DateTime  @default(now())
+  heldAt     DateTime? // When the ticket was put on hold (course pacing)
   acceptedAt DateTime?
   readyAt    DateTime?
   servedAt   DateTime?
@@ -3918,4 +3938,74 @@ model StockJournalLine {
   @@index([entryId])
   @@index([ingredientId])
   @@map("stock_journal_lines")
+}
+
+// Food declarations are evidence, never a food-safety certification.
+model AllergenConfig {
+  branchId String @id
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  enabled Boolean @default(false)
+  version String
+  catalog Json @default("[]")
+  reference String @default("")
+  updatedAt DateTime @updatedAt
+  @@map("allergen_configs")
+}
+model AllergenSubject {
+  id String @id @default(cuid())
+  branchId String
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  ingredientId String? @unique
+  ingredient Ingredient? @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
+  menuItemId String? @unique
+  menuItem MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: Restrict)
+  modifierId String? @unique
+  modifier Modifier? @relation(fields: [modifierId], references: [id], onDelete: Restrict)
+  revisions AllergenRevision[]
+  @@index([branchId])
+  @@map("allergen_subjects")
+}
+model AllergenRevision {
+  id String @id @default(cuid())
+  subjectId String
+  subject AllergenSubject @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  parentIds String[] @default([])
+  sourceIds String[]
+  catalogVersion String
+  catalog Json
+  sourceScope String
+  createdById String
+  createdByName String
+  createdAt DateTime @default(now())
+  sources AllergenSource[]
+  reviews AllergenReview[]
+  @@index([subjectId, createdAt])
+  @@map("allergen_revisions")
+}
+model AllergenSource {
+  id String @id @default(cuid())
+  revisionId String
+  revision AllergenRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+  supplierId String?
+  supplier Supplier? @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  reference String
+  evidenceDate String
+  validUntil DateTime?
+  results Json
+  @@index([revisionId])
+  @@map("allergen_sources")
+}
+model AllergenReview {
+  parentIds String[] @default([])
+  id String @id @default(cuid())
+  revisionId String
+  revision AllergenRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+  fingerprint String
+  coverageConfirmed Boolean
+  reviewedById String
+  reviewedByName String
+  reviewedAt DateTime @default(now())
+  nextReviewAt DateTime?
+  @@index([revisionId, reviewedAt])
+  @@map("allergen_reviews")
 }
