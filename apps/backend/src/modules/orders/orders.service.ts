@@ -67,6 +67,71 @@ const KOT_FORWARD_STATUSES = [
   'SERVED',
 ] as const;
 
+export interface KotPlanItem {
+  id: string;
+  menuItemId: string;
+  courseId?: string | null;
+  courseNameSnapshot?: string | null;
+}
+
+export interface KotGroup<T extends KotPlanItem> {
+  stationId: string | null;
+  courseId: string | null;
+  courseNameSnapshot: string | null;
+  /** Later courses start HELD until fired (course pacing, #199/#236). */
+  held: boolean;
+  items: T[];
+}
+
+/**
+ * Group order items into kitchen tickets by station + course. The first
+ * course present (lowest sortOrder, then name/id for determinism) and
+ * un-coursed lines fire immediately (NEW, exactly as before courses
+ * existed); every later course starts HELD. Pure and exported so the
+ * grouping rules are unit-testable without a database.
+ */
+export function planKotGroups<T extends KotPlanItem>(
+  items: T[],
+  stationByMenuItem: Map<string, string | null>,
+  courses: { id: string; name: string; sortOrder: number }[],
+): KotGroup<T>[] {
+  const byCourseId = new Map(courses.map((c) => [c.id, c]));
+  const present = [
+    ...new Set(
+      items.map((i) => i.courseId).filter((id): id is string => id != null),
+    ),
+  ].sort((a, b) => {
+    const ca = byCourseId.get(a);
+    const cb = byCourseId.get(b);
+    const byOrder = (ca?.sortOrder ?? 0) - (cb?.sortOrder ?? 0);
+    if (byOrder !== 0) return byOrder;
+    const byName = (ca?.name ?? a).localeCompare(cb?.name ?? b);
+    return byName !== 0 ? byName : a.localeCompare(b);
+  });
+  const firstCourseId = present[0] ?? null;
+  const groups = new Map<string, KotGroup<T>>();
+  for (const item of items) {
+    const stationId = stationByMenuItem.get(item.menuItemId) ?? null;
+    const courseId = item.courseId ?? null;
+    const key = `${stationId ?? ''}::${courseId ?? ''}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        stationId,
+        courseId,
+        courseNameSnapshot:
+          item.courseNameSnapshot ??
+          (courseId ? (byCourseId.get(courseId)?.name ?? null) : null),
+        held: courseId != null && courseId !== firstCourseId,
+        items: [],
+      };
+      groups.set(key, group);
+    }
+    group.items.push(item);
+  }
+  return [...groups.values()];
+}
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -305,6 +370,7 @@ export class OrdersService {
       branchId,
       menuItemById,
     );
+    const courseById = await this.coursesById(branchId);
     const lineInputs = dto.items.map((cartItem) =>
       this.buildLine(
         cartItem,
@@ -313,6 +379,7 @@ export class OrdersService {
         taxMode,
         channel !== 'ONLINE',
         recipeVersionByStockIng,
+        courseById,
       ),
     );
     const totals = computeOrderTotals(lineInputs.map((l) => l.priced));
@@ -349,7 +416,7 @@ export class OrdersService {
         })) > 0;
       if (hasZones && !dto.delivery) {
         throw new BadRequestException(
-          'Delivery orders need an address, pincode and phone',
+          'Delivery orders need an address and phone',
         );
       }
       delivery = {
@@ -361,7 +428,10 @@ export class OrdersService {
         deliveryPincode: dto.delivery?.pincode,
         deliveryPhone: dto.delivery?.phone,
       };
-      if (hasZones && dto.delivery) {
+      // Zone fee/minimum apply only when a pincode was given: pincode is
+      // optional on staff-created deliveries (address + phone can be
+      // enough for a counter that knows its own area).
+      if (hasZones && dto.delivery?.pincode) {
         const zone = await this.prisma.deliveryZone.findFirst({
           where: {
             branchId,
@@ -425,6 +495,7 @@ export class OrdersService {
           guestCount: dto.guestCount,
           customerId: dto.customerId,
           guestName: dto.guestName,
+          guestPhone: dto.guestPhone,
           notes: dto.notes,
           clientRequestId: options.clientRequestId,
           ...(options.historical
@@ -462,9 +533,23 @@ export class OrdersService {
               unitPriceSnapshot: line.menuItem.price,
               taxRateSnapshot: line.menuItem.taxRatePercent,
               recipeVersion: line.menuItem.recipeVersion,
+              weightGrams: line.weighted?.weightGrams ?? null,
+              weightPricePerKgSnapshot: line.weighted?.weightPricePerKg ?? null,
+              // Nested create validates as the checked input (menuItem is
+              // a connect), which takes the course relation, not the FK
+              // scalar — passing courseId here is a runtime validation
+              // error even when null.
+              ...(line.course
+                ? { course: { connect: { id: line.course.id } } }
+                : {}),
+              courseNameSnapshot: line.course?.name ?? null,
+              grossWeightGrams: line.weighted?.grossWeightGrams ?? null,
+              tareWeightGrams: line.weighted?.tareWeightGrams ?? null,
               quantity: line.cartItem.quantity,
               lineTotal: line.priced.lineTotal,
               kitchenNote: line.cartItem.kitchenNote,
+              seatNumber: line.seat.seatNumber,
+              allergyNote: line.seat.allergyNote,
               // Half / Full / Custom as ordered (the name also says it); kept so a line can be told apart later.
               portion: line.cartItem.portion ?? null,
               modifiers: {
@@ -610,6 +695,7 @@ export class OrdersService {
       branchId,
       menuItemById,
     );
+    const courseById = await this.coursesById(branchId);
     const lineInputs = items.map((cartItem) =>
       this.buildLine(
         cartItem,
@@ -618,6 +704,7 @@ export class OrdersService {
         taxMode,
         !options.websiteOnly && !options.enforceModifierLimits,
         recipeVersionByStockIng,
+        courseById,
       ),
     );
 
@@ -634,9 +721,17 @@ export class OrdersService {
               unitPriceSnapshot: line.menuItem.price,
               taxRateSnapshot: line.menuItem.taxRatePercent,
               recipeVersion: line.menuItem.recipeVersion,
+              weightGrams: line.weighted?.weightGrams ?? null,
+              weightPricePerKgSnapshot: line.weighted?.weightPricePerKg ?? null,
+              courseId: line.course?.id ?? null,
+              courseNameSnapshot: line.course?.name ?? null,
+              grossWeightGrams: line.weighted?.grossWeightGrams ?? null,
+              tareWeightGrams: line.weighted?.tareWeightGrams ?? null,
               quantity: line.cartItem.quantity,
               lineTotal: line.priced.lineTotal,
               kitchenNote: line.cartItem.kitchenNote,
+              seatNumber: line.seat.seatNumber,
+              allergyNote: line.seat.allergyNote,
               // Half / Full / Custom as ordered (the name also says it); kept so a line can be told apart later.
               portion: line.cartItem.portion ?? null,
               modifiers: {
@@ -1024,6 +1119,7 @@ export class OrdersService {
         printerConnection: true,
         printerHost: true,
         printerPort: true,
+        printerName: true,
       },
     });
     return (
@@ -1031,6 +1127,7 @@ export class OrdersService {
         printerConnection: 'USB',
         printerHost: null,
         printerPort: 9100,
+        printerName: null,
       }
     );
   }
@@ -2914,6 +3011,7 @@ export class OrdersService {
           guestCount: order.guestCount,
           customerId: order.customerId,
           guestName: order.guestName,
+          guestPhone: order.guestPhone,
           notes: joinOrderNotes(order.notes, `Split from ${order.orderNumber}`),
           clientRequestId: `split:${dto.requestId}`,
           createdById: userId,
@@ -2948,9 +3046,15 @@ export class OrdersService {
             unitPriceSnapshot: item.unitPriceSnapshot,
             taxRateSnapshot: item.taxRateSnapshot,
             recipeVersion: item.recipeVersion,
+            weightGrams: item.weightGrams,
+            weightPricePerKgSnapshot: item.weightPricePerKgSnapshot,
+            grossWeightGrams: item.grossWeightGrams,
+            tareWeightGrams: item.tareWeightGrams,
             quantity: q,
             lineTotal: moved,
             kitchenNote: item.kitchenNote,
+            seatNumber: item.seatNumber,
+            allergyNote: item.allergyNote,
             status: item.status,
             portion: item.portion,
             portionRatio: item.portionRatio,
@@ -2995,6 +3099,16 @@ export class OrdersService {
     return this.getOrder(branchId, created.id);
   }
 
+  /** All of a branch's courses keyed by id, fetched once per order (like
+   * the recipe-version map below) so buildLine stays pure. */
+  private async coursesById(branchId: string) {
+    const courses = await this.prisma.branchCourse.findMany({
+      where: { branchId },
+      select: { id: true, name: true, sortOrder: true, isActive: true },
+    });
+    return new Map(courses.map((c) => [c.id, c]));
+  }
+
   /**
    * One query for every stock ingredient on the cart: the active
    * ProductRecipe version per stock ingredient id, snapped onto each order
@@ -3034,15 +3148,107 @@ export class OrdersService {
     taxMode: TaxMode,
     allowCustomPortion: boolean,
     recipeVersionByStockIng: Map<string, number> = new Map(),
+    courseById: Map<
+      string,
+      { id: string; name: string; sortOrder: number; isActive: boolean }
+    > = new Map(),
   ) {
     const menuItem = menuItemById.get(cartItem.menuItemId);
     if (!menuItem) throw new BadRequestException('Menu item not found');
+
+    // Course for this line: an explicit cart choice must be a live course
+    // of this branch (anything else is a stale/forged id — reject it);
+    // the item's default course is a convenience that silently drops to
+    // no course if it was deactivated since it was set.
+    let course: { id: string; name: string } | null = null;
+    if (cartItem.courseId) {
+      const picked = courseById.get(cartItem.courseId);
+      if (!picked || !picked.isActive) {
+        throw new BadRequestException('Course is invalid for this branch');
+      }
+      course = { id: picked.id, name: picked.name };
+    } else if (menuItem.defaultCourseId) {
+      const fallback = courseById.get(menuItem.defaultCourseId);
+      if (fallback?.isActive) {
+        course = { id: fallback.id, name: fallback.name };
+      }
+    }
 
     // Portion decides the base price and a label baked into the name
     // snapshot, so KOTs, receipts, KDS and reports all show "(Half)" etc.
     let portionBase = Number(menuItem.price);
     let portionSuffix = '';
-    if (cartItem.portion === 'HALF' || cartItem.portion === 'FULL') {
+    let weighted: {
+      weightGrams: number;
+      weightPricePerKg: number;
+      grossWeightGrams: number | null;
+      tareWeightGrams: number | null;
+    } | null = null;
+    if (menuItem.soldByWeight) {
+      // Weighed lines price from the scale/manual weight, never from a
+      // client-sent price: charge = per-kg price x grams, rounded once
+      // here (the same round2 the rest of pricing uses), then treated
+      // exactly like a portion base below (modifier gross-up etc.).
+      if (cartItem.portion) {
+        throw new BadRequestException(
+          `${menuItem.name} is sold by weight and has no portions`,
+        );
+      }
+      if (cartItem.quantity !== 1) {
+        throw new BadRequestException(
+          `${menuItem.name} is sold by weight as one weighed line`,
+        );
+      }
+      if (menuItem.weightPricePerKg == null) {
+        throw new BadRequestException(
+          `${menuItem.name} has no per-kg price configured`,
+        );
+      }
+      // Gross/tare capture: when a gross weight is sent, net is derived
+      // server-side as gross - tare and must agree with any net sent.
+      let grams = cartItem.weightGrams;
+      let grossWeightGrams: number | null = null;
+      let tareWeightGrams: number | null = null;
+      if (cartItem.grossWeightGrams != null) {
+        const tare = cartItem.tareWeightGrams ?? 0;
+        if (tare < 0 || tare >= cartItem.grossWeightGrams) {
+          throw new BadRequestException(
+            `${menuItem.name}: tare must be less than the gross weight`,
+          );
+        }
+        const net = cartItem.grossWeightGrams - tare;
+        if (grams != null && grams !== net) {
+          throw new BadRequestException(
+            `${menuItem.name}: net weight must equal gross minus tare (${net} g)`,
+          );
+        }
+        grams = net;
+        grossWeightGrams = cartItem.grossWeightGrams;
+        tareWeightGrams = tare;
+      } else if (cartItem.tareWeightGrams != null) {
+        throw new BadRequestException(
+          `${menuItem.name}: tare needs a gross weight`,
+        );
+      }
+      if (grams == null) {
+        throw new BadRequestException(`${menuItem.name} needs a weight`);
+      }
+      const perKg = Number(menuItem.weightPricePerKg);
+      portionBase = round2((perKg * grams) / 1000);
+      weighted = {
+        weightGrams: grams,
+        weightPricePerKg: perKg,
+        grossWeightGrams,
+        tareWeightGrams,
+      };
+      portionSuffix = ` (${grams} g)`;
+    } else if (
+      cartItem.weightGrams != null ||
+      cartItem.grossWeightGrams != null ||
+      cartItem.tareWeightGrams != null
+    ) {
+      throw new BadRequestException(`${menuItem.name} is not sold by weight`);
+    } else if (cartItem.portion === 'HALF' || cartItem.portion === 'FULL') {
       if (menuItem.halfPrice == null) {
         throw new BadRequestException(
           `${menuItem.name} has no half/full portions`,
@@ -3115,6 +3321,14 @@ export class OrdersService {
       },
       selectedModifiers,
       priced,
+      // Per-diner assignment (#203), passed through for persistence.
+      // Trimmed here so whitespace-only notes store as null.
+      seat: {
+        seatNumber: cartItem.seatNumber ?? null,
+        allergyNote: cartItem.allergyNote?.trim() || null,
+      },
+      weighted,
+      course,
     };
   }
 
@@ -3271,7 +3485,7 @@ export class OrdersService {
     tx: Prisma.TransactionClient,
     orderId: string,
     branchId: string,
-    orderItems: { id: string; menuItemId: string }[],
+    orderItems: KotPlanItem[],
   ): Promise<boolean> {
     // Branches that do not run a Kitchen Display opt out of kitchen tickets
     // for counter-service (staff POS) orders: those are bills only. QR, kiosk
@@ -3294,31 +3508,37 @@ export class OrdersService {
     const stationByMenuItem = new Map(
       stationLookup.map((m) => [m.id, m.stationId]),
     );
-
-    const itemsByStation = new Map<string | null, typeof orderItems>();
-    for (const item of orderItems) {
-      const stationId = stationByMenuItem.get(item.menuItemId) ?? null;
-      const bucket = itemsByStation.get(stationId) ?? [];
-      bucket.push(item);
-      itemsByStation.set(stationId, bucket);
-    }
+    const courses = await tx.branchCourse.findMany({
+      where: { branchId },
+      select: { id: true, name: true, sortOrder: true },
+    });
+    const groups = planKotGroups(orderItems, stationByMenuItem, courses);
 
     // Start after any KOTs this order already has — addItems() can call this
     // a second time for a later round, and ticket numbers must stay unique
     // per order for kitchen staff to tell rounds apart.
     let ticketSeq = (await tx.kot.count({ where: { orderId } })) + 1;
-    for (const [stationId, items] of itemsByStation) {
+    for (const group of groups) {
       const kot = await tx.kot.create({
         data: {
           orderId,
-          stationId: stationId ?? undefined,
+          stationId: group.stationId ?? undefined,
+          courseId: group.courseId ?? undefined,
+          courseNameSnapshot: group.courseNameSnapshot ?? undefined,
+          // Later courses wait until fired (existing #236 hold/fire flow).
+          ...(group.held
+            ? { status: 'HELD' as const, heldAt: new Date() }
+            : {}),
           ticketNumber: `${orderId.slice(-6)}-${ticketSeq++}`,
-          items: { create: items.map((item) => ({ orderItemId: item.id })) },
+          items: {
+            create: group.items.map((item) => ({ orderItemId: item.id })),
+          },
         },
       });
       this.realtime.emitToBranch(branchId, 'kot.created', {
         id: kot.id,
-        stationId,
+        stationId: group.stationId,
+        courseId: group.courseId,
       });
     }
     return true;

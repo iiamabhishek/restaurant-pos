@@ -7,8 +7,8 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { StatusNote, useNoteToast } from "@/components/ui/status-note";
 import { publishDisplay } from "@/lib/customer-display";
 import { BranchNotice } from "@/components/layout/branch-notice";
-import { CartPanel, type DeliveryDetails, type PosOrderType } from "@/components/pos/cart-panel";
-import { cartLineKey, cartLineName, type CartLine, type Portion } from "@/components/pos/cart-line";
+import { CartPanel, type DeliveryDetails, type PosOrderType, type TakeawayDetails } from "@/components/pos/cart-panel";
+import { cartLineKey, cartLineName, type CartLine, type DinerAssignment, type Portion, type Weighing } from "@/components/pos/cart-line";
 import { clearDraft, switchTableDraft, type Drafts } from "@/lib/pos-drafts";
 import { CheckoutPanel } from "@/components/pos/checkout-panel";
 import { KitchenProgressWidget } from "@/components/pos/kitchen-progress-widget";
@@ -18,7 +18,7 @@ import { ProductGrid } from "@/components/pos/product-grid";
 import { Card } from "@/components/ui/card";
 import { useBranch } from "@/hooks/use-branch";
 import { useDisplaySettings } from "@/hooks/use-settings";
-import { useMenuItems, type MenuItem } from "@/hooks/use-menu";
+import { useCourses, useMenuItems, type MenuItem } from "@/hooks/use-menu";
 import { toInclusivePrice } from "@/lib/pricing-preview";
 import { findItemByCode, pushKey, SCAN_MAX_GAP_MS, type ScanBuffer } from "@/lib/pos-scan";
 import { useMenuPauseLabels } from "@/hooks/use-menu-pauses";
@@ -49,6 +49,9 @@ function PosPageInner() {
   const fmt = useStaffFormat();
   const { branchId, isLoading: branchLoading } = useBranch();
   const menu = useMenuItems(branchId);
+  const { data: coursesData } = useCourses(branchId);
+  const activeCourses = (coursesData ?? []).filter((c) => c.isActive);
+  const courseNameById = new Map(activeCourses.map((c) => [c.id, c.name]));
   const queryClient = useQueryClient();
   const { t: translate, t } = useI18n();
   const allItems = menu.data;
@@ -67,7 +70,31 @@ function PosPageInner() {
   // (the mobile-only total previously was the only aria-live on this page).
   const [cartAnnouncement, setCartAnnouncement] = useState("");
   const [orderType, setOrderType] = useState<PosOrderType>(preselectedTableId ? "DINE_IN" : "TAKEAWAY");
+  // Last-used order type on this device, so a dine-in/delivery counter
+  // doesn't have to switch away from the Takeaway default on every ticket.
+  // Applied once on mount; a preselected table from the floor plan wins.
+  useEffect(() => {
+    if (preselectedTableId) return;
+    try {
+      const saved = localStorage.getItem("pos-order-type");
+      if (saved === "DINE_IN" || saved === "DELIVERY" || saved === "TAKEAWAY") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time restore from device storage, not derived state
+        setOrderType(saved);
+      }
+    } catch {
+      return;
+    }
+  }, [preselectedTableId]);
+  const handleOrderTypeChange = (next: PosOrderType) => {
+    setOrderType(next);
+    try {
+      localStorage.setItem("pos-order-type", next);
+    } catch {
+      return;
+    }
+  };
   const [delivery, setDelivery] = useState<DeliveryDetails>({ address: "", pincode: "", phone: "" });
+  const [takeaway, setTakeaway] = useState<TakeawayDetails>({ customerName: "", phone: "" });
   const [scheduledFor, setScheduledFor] = useState("");
   const [tableId, setTableIdRaw] = useState(preselectedTableId);
   // Unsent cart per table, so switching tables never moves or loses items.
@@ -147,14 +174,22 @@ function PosPageInner() {
     modifierIds: string[],
     modifierLabel: string,
     portion?: Portion,
+    courseId?: string,
+    weightGrams?: number,
+    diner?: DinerAssignment,
+    weighing?: Weighing,
   ) => {
-    const key = cartLineKey(menuItemId, modifierIds, portion);
+    const key = cartLineKey(menuItemId, modifierIds, portion, courseId, weightGrams, diner?.seatNumber, diner?.allergyNote, weighing?.grossWeightGrams, weighing?.tareWeightGrams);
     setLines((prev) => {
-      const existing = prev.find((l) => l.key === key);
-      if (existing) {
-        return prev.map((l) => (l.key === key ? { ...l, quantity: l.quantity + 1 } : l));
+      // Weighed lines never merge into a quantity: each weighing is its
+      // own line (the server only accepts quantity 1 for them).
+      if (weightGrams == null) {
+        const existing = prev.find((l) => l.key === key);
+        if (existing) {
+          return prev.map((l) => (l.key === key ? { ...l, quantity: l.quantity + 1 } : l));
+        }
       }
-      return [...prev, { key, menuItemId, name, unitPrice, quantity: 1, modifierIds, modifierLabel, portion }];
+      return [...prev, { key, menuItemId, name, unitPrice, quantity: 1, modifierIds, modifierLabel, portion, courseId, courseName: courseId ? courseNameById.get(courseId) : undefined, weightGrams, seatNumber: diner?.seatNumber, allergyNote: diner?.allergyNote, grossWeightGrams: weighing?.grossWeightGrams, tareWeightGrams: weighing?.tareWeightGrams }];
     });
     setCartAnnouncement(translate("{name} added to cart", { name }));
   };
@@ -165,7 +200,7 @@ function PosPageInner() {
       toast.warning(`${item.name} · ${pause}`);
       return;
     }
-    if (item.modifierGroups.length > 0 || item.halfPrice != null) {
+    if (item.modifierGroups.length > 0 || item.halfPrice != null || item.soldByWeight) {
       setPickerItem(item);
       return;
     }
@@ -175,6 +210,8 @@ function PosPageInner() {
       toInclusivePrice(Number(item.price), Number(item.taxRatePercent ?? 0), taxMode),
       [],
       "",
+      undefined,
+      item.defaultCourseId ?? undefined,
     );
   };
 
@@ -216,7 +253,7 @@ function PosPageInner() {
     return () => window.removeEventListener("keydown", onKey);
   }, [translate, pickerItem]);
 
-  const handleModifierConfirm = (modifierIds: string[], modifierLabel: string, portion?: Portion) => {
+  const handleModifierConfirm = (modifierIds: string[], modifierLabel: string, portion?: Portion, weightGrams?: number, diner?: DinerAssignment, weighing?: Weighing) => {
     if (!pickerItem || pauseLabels.has(pickerItem.id)) return;
     const modifierTotal = modifierIds.reduce((sum, id) => {
       const mod = pickerItem.modifierGroups
@@ -224,9 +261,13 @@ function PosPageInner() {
         .find((m) => m.id === id);
       return sum + (mod ? Number(mod.priceAdjustment) : 0);
     }, 0);
+    // Weighed charge mirrors the server formula for display; the server
+    // recomputes authoritatively from weightGrams + the menu per-kg price.
     const base =
-      portion?.customPrice ??
-      (portion?.kind === "HALF" ? Number(pickerItem.halfPrice) : Number(pickerItem.price));
+      weightGrams != null
+        ? Math.round(((Number(pickerItem.weightPricePerKg ?? 0) * weightGrams) / 1000) * 100) / 100
+        : (portion?.customPrice ??
+          (portion?.kind === "HALF" ? Number(pickerItem.halfPrice) : Number(pickerItem.price)));
     addLine(
       pickerItem.id,
       pickerItem.name,
@@ -238,6 +279,24 @@ function PosPageInner() {
       modifierIds,
       modifierLabel,
       portion,
+      pickerItem.defaultCourseId ?? undefined,
+      weightGrams,
+      diner,
+      weighing,
+    );
+  };
+
+  const updateLineCourse = (key: string, courseId: string | undefined) => {
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.key !== key) return l;
+        return {
+          ...l,
+          key: cartLineKey(l.menuItemId, l.modifierIds, l.portion, courseId, l.weightGrams, l.seatNumber, l.allergyNote, l.grossWeightGrams, l.tareWeightGrams),
+          courseId,
+          courseName: courseId ? courseNameById.get(courseId) : undefined,
+        };
+      }),
     );
   };
 
@@ -286,6 +345,13 @@ function PosPageInner() {
       menuItemId: l.menuItemId,
       quantity: l.quantity,
       modifierIds: l.modifierIds,
+      ...(l.seatNumber != null ? { seatNumber: l.seatNumber } : {}),
+      ...(l.allergyNote ? { allergyNote: l.allergyNote } : {}),
+      ...(l.weightGrams != null ? { weightGrams: l.weightGrams } : {}),
+      ...(l.courseId ? { courseId: l.courseId } : {}),
+      ...(l.grossWeightGrams != null
+        ? { grossWeightGrams: l.grossWeightGrams, tareWeightGrams: l.tareWeightGrams ?? 0 }
+        : {}),
       ...(l.portion
         ? {
             portion: l.portion.kind,
@@ -317,7 +383,15 @@ function PosPageInner() {
       {
         type: orderType,
         tableId: orderType === "DINE_IN" ? tableId : undefined,
-        ...(orderType === "DELIVERY" ? { delivery } : {}),
+        ...(orderType === "TAKEAWAY" && takeaway.customerName.trim()
+          ? { guestName: takeaway.customerName.trim() }
+          : {}),
+        ...(orderType === "TAKEAWAY" && takeaway.phone.trim()
+          ? { guestPhone: takeaway.phone.trim() }
+          : {}),
+        ...(orderType === "DELIVERY"
+          ? { delivery: { ...delivery, pincode: delivery.pincode.trim() || undefined } }
+          : {}),
         ...(orderType !== "DINE_IN" && scheduledFor
           ? { scheduledFor: new Date(scheduledFor).toISOString() }
           : {}),
@@ -370,6 +444,7 @@ function PosPageInner() {
     setTableIdRaw("");
     setActiveCustomer(null);
     setDelivery({ address: "", pincode: "", phone: "" });
+    setTakeaway({ customerName: "", phone: "" });
     setScheduledFor("");
   };
 
@@ -494,7 +569,7 @@ function PosPageInner() {
                 lines={lines}
                 pauseLabels={pauseLabels}
                 orderType={orderType}
-                onOrderTypeChange={setOrderType}
+                onOrderTypeChange={handleOrderTypeChange}
                 tables={tables}
                 tableId={tableId}
                 onTableChange={setTableId}
@@ -511,11 +586,15 @@ function PosPageInner() {
                 checkingTable={checkingTable}
                 delivery={delivery}
                 onDeliveryChange={setDelivery}
+                takeaway={takeaway}
+                onTakeawayChange={setTakeaway}
                 scheduledFor={scheduledFor}
                 onScheduledForChange={setScheduledFor}
                 branchId={branchId}
                 taxMode={taxMode}
                 ticketMode={ticketMode}
+                courses={activeCourses}
+                onCourseChange={updateLineCourse}
               />
             )}
           </Card>

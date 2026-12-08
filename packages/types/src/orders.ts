@@ -53,6 +53,24 @@ export const cartItemSchema = z.object({
   portion: z.enum(["HALF", "FULL", "CUSTOM"]).optional(),
   customPrice: z.number().nonnegative().max(1_000_000).optional(),
   customLabel: z.string().trim().max(40).optional(),
+  // Per-diner assignment (#203, staff POS only): seat number and a
+  // staff-entered allergy/dietary note for that diner. Free text entered
+  // by staff — never inferred from menu allergen data.
+  seatNumber: z.number().int().positive().max(99).optional(),
+  allergyNote: z.string().trim().max(500).optional(),
+  // Weighed lines only (menu item soldByWeight): grams weighed for this
+  // line. Server validates presence/absence against the menu item and
+  // computes the charge; never accepted as a price from the client.
+  weightGrams: z.number().int().positive().max(1_000_000).optional(),
+  // Course assigned to this line (branch course id). Server validates it
+  // belongs to the branch and is active; omitted = the item's default
+  // course, if any.
+  courseId: z.string().optional(),
+  // Gross/tare capture for weighed lines: when grossWeightGrams is sent,
+  // the server derives net = gross - tare and checks it against
+  // weightGrams when both are sent.
+  grossWeightGrams: z.number().int().positive().max(1_000_000).optional(),
+  tareWeightGrams: z.number().int().nonnegative().max(1_000_000).optional(),
 });
 export type CartItemDto = z.infer<typeof cartItemSchema>;
 
@@ -69,7 +87,9 @@ export type DeliveryStatusDto = z.infer<typeof deliveryStatusSchema>;
 
 export const deliveryInfoSchema = z.object({
   address: z.string().trim().min(5).max(300),
-  pincode: z.string().trim().min(3).max(12),
+  // Optional on staff-created orders: many counters deliver by phone-call
+  // address alone. When given (and zones exist) it must hit an active zone.
+  pincode: z.string().trim().min(3).max(12).optional(),
   phone: z.string().trim().min(6).max(20),
   // Where the customer asked to be met: a shared GPS fix and/or a named place.
   lat: z.number().min(-90).max(90).optional(),
@@ -101,6 +121,8 @@ export const createOrderSchema = z.object({
   guestCount: z.number().int().positive().optional(),
   customerId: z.string().optional(),
   guestName: z.string().trim().min(1).max(60).optional(),
+  // Counter takeaway contact typed at the till (paired with guestName).
+  guestPhone: z.string().trim().min(6).max(20).optional(),
   notes: z.string().optional(),
   // Required when type is DELIVERY (validated against the branch's zones).
   delivery: deliveryInfoSchema.optional(),
